@@ -47,7 +47,11 @@ const AdminSourceCodeExporter: React.FC<{ onNotify: (msg: string, type?: 'succes
   ));
 
 import { IncomingOrderModal } from './components/IncomingOrderModal';
-import { audioAlert } from './utils/audioAlert';
+import {
+  audioAlert,
+  hasTransferKeyAnnounced,
+  markTransferKeyAnnounced,
+} from './utils/audioAlert';
 import { isOrderItemCancelled } from './utils/orderPrepUtils';
 import {
   cancelOrder,
@@ -275,6 +279,7 @@ export function App() {
   const [isIncomingModalOpen, setIsIncomingModalOpen] = useState(false);
   const [isSoundEnabled, setIsSoundEnabled] = useState(() => audioAlert.isEnabled());
   const prevPendingCountRef = useRef<number | null>(null);
+  const hasSeededTransferKeysRef = useRef(false);
 
   // Global repeating audio alert loop & auto-popup modal for incoming orders
   useEffect(() => {
@@ -312,6 +317,56 @@ export function App() {
 
     prevPendingCountRef.current = pendingIncomingOrders.length;
   }, [pendingIncomingOrders, currentView]);
+
+  // Global real-time transfer payment received voice announcement ("เงินเข้าแล้ว ยอดโอน X บาท")
+  useEffect(() => {
+    if (!ordersLoaded) return;
+
+    const getTransferDedupKey = (o: Order) =>
+      `${o.id}_${o.transferReportedAt || o.paidAt || o.checkedOutAt || o.transferAmount || o.totalAmount}`;
+    const getPosDedupKey = (o: Order) =>
+      `pos_${o.orderNumber}_${o.transferAmount ?? o.totalAmount}`;
+
+    if (!hasSeededTransferKeysRef.current) {
+      orders.forEach((o) => {
+        if (o.paymentMethod === 'โอนชำระ' && o.paymentStatus === 'paid') {
+          markTransferKeyAnnounced(getTransferDedupKey(o));
+          markTransferKeyAnnounced(getPosDedupKey(o));
+        }
+      });
+      hasSeededTransferKeysRef.current = true;
+      return;
+    }
+
+    orders.forEach((o) => {
+      if (o.isCancelled || o.status === 'ยกเลิก') return;
+      if (o.paymentMethod !== 'โอนชำระ' || o.paymentStatus !== 'paid') return;
+
+      const tKey = getTransferDedupKey(o);
+      const posKey = getPosDedupKey(o);
+      if (hasTransferKeyAnnounced(tKey) || hasTransferKeyAnnounced(posKey)) {
+        return;
+      }
+
+      if (currentView !== 'admin') {
+        markTransferKeyAnnounced(tKey);
+        markTransferKeyAnnounced(posKey);
+        return;
+      }
+
+      const amount = o.transferAmount ?? o.totalAmount;
+      markTransferKeyAnnounced(posKey);
+      audioAlert.playTransferPaymentReceivedAlert({
+        amount,
+        order: o,
+        dedupKey: tKey,
+      });
+      notify(
+        `💰 เงินเข้าแล้ว! ยอดโอน ฿${amount.toLocaleString()} (#${o.orderNumber})`,
+        'success'
+      );
+    });
+  }, [orders, ordersLoaded, currentView]);
 
   const handleToggleSound = () => {
     const next = !isSoundEnabled;

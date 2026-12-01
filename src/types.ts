@@ -4,6 +4,8 @@ export interface MenuItem {
   price: number;
   cost?: number; // ต้นทุนต่อหน่วย (บาท) สำหรับคำนวณกำไร
   prepTimeMinutes?: number; // เวลาทำอาหารโดยประมาณของเมนูนี้ (นาที)
+  trackStock?: boolean; // เปิดตัดสต๊อกอัตโนมัติ (true = ตัดสต๊อกเมื่อมีออเดอร์และปิดขายอัตโนมัติเมื่อเหลือ 0)
+  stockCount?: number; // จำนวนสต๊อกคงเหลือ
   imageUrl?: string;
   description?: string;
   category: string;
@@ -34,6 +36,9 @@ export type OrderStatus =
   | 'ยกเลิก';
 
 export type DiningType = 'มาทานที่ร้าน' | 'สั่งกลับบ้าน' | 'ส่งอาหารที่บ้าน' | 'นัดรับอาหาร';
+
+export type PaymentMethod = 'เงินสด' | 'โอนชำระ';
+export type PaymentStatus = 'unpaid' | 'paid';
 
 export type OrderItemStatus = 'รอทำ' | 'กำลังทำ' | 'พร้อมเสิร์ฟ' | 'เสิร์ฟแล้ว' | 'ยกเลิก';
 
@@ -81,6 +86,11 @@ export interface Order {
   cookingStartedAt?: string;
   readyAt?: string;
   cancelledItemsCount?: number;
+  paymentMethod?: PaymentMethod;
+  paymentStatus?: PaymentStatus;
+  transferAmount?: number;
+  transferReportedAt?: string;
+  paidAt?: string;
 }
 
 export interface DailyExpenseItem {
@@ -126,6 +136,10 @@ export interface ShopSettings {
   recommendedMenuMode?: 'auto' | 'manual'; // โหมดเมนูแนะนำประจำสัปดาห์: auto = สุ่มขายดี/ใหม่ล่าสุด, manual = ร้านค้าเลือกเอง
   recommendedMenuIds?: string[]; // รายการ ID เมนูแนะนำประจำสัปดาห์ที่ร้านค้ากำหนดเอง
   defaultPrepTimeMinutes?: number; // เวลาทำอาหารมาตรฐานของร้านต่อออเดอร์ (นาที) ค่าเริ่มต้น 12
+  promptPayNumber?: string; // หมายเลขพร้อมเพย์สำหรับรับโอนเงิน
+  bankName?: string; // ชื่อธนาคารสำหรับโอนเงิน
+  bankAccountNumber?: string; // เลขที่บัญชีธนาคาร
+  bankAccountName?: string; // ชื่อบัญชีธนาคาร
 }
 
 export interface CustomerRecord {
