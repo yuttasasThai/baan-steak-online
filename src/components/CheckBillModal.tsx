@@ -8,6 +8,7 @@ import {
   Minus,
   Plus,
   Printer,
+  QrCode,
   RotateCcw,
   Search,
   Smartphone,
@@ -21,12 +22,14 @@ import { audioAlert } from '../utils/audioAlert';
 import { renderDeliveryTypeBadge } from './AdminOrdersManager';
 import { isOrderItemCancelled, resolveMenuPrepTimeMinutes } from '../utils/orderPrepUtils';
 import { getMenuStockStatus } from '../utils/stockUtils';
+import { generatePromptPayQrDataUrl, normalizePromptPayTarget } from '../utils/promptpayQr';
 
 interface CheckBillModalProps {
   isOpen: boolean;
   order: Order | null;
   menus: MenuItem[];
   defaultPrepTimeMinutes?: number;
+  promptPayNumber?: string;
   onClose: () => void;
   onNotify: (message: string, type?: 'success' | 'error' | 'info') => void;
   onPrintAfterCheckout?: (checkedOutOrder: Order) => void;
@@ -37,6 +40,7 @@ export const CheckBillModal: React.FC<CheckBillModalProps> = ({
   order,
   menus,
   defaultPrepTimeMinutes,
+  promptPayNumber,
   onClose,
   onNotify,
   onPrintAfterCheckout,
@@ -55,6 +59,7 @@ export const CheckBillModal: React.FC<CheckBillModalProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ทั้งหมด');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [transferQrDataUrl, setTransferQrDataUrl] = useState<string>('');
 
   const cancelledItems = useMemo(
     () => (order?.items || []).filter((it) => isOrderItemCancelled(it)),
@@ -121,6 +126,35 @@ export const CheckBillModal: React.FC<CheckBillModalProps> = ({
       return matchCat && matchSearch;
     });
   }, [menus, selectedCategory, searchQuery]);
+
+  const normalizedPromptPay = useMemo(
+    () => normalizePromptPayTarget(promptPayNumber),
+    [promptPayNumber]
+  );
+
+  const qrAmountForPreview = useMemo(() => {
+    const finalTotal = Math.max(0, Number(manualTotalStr) || 0);
+    const transferVal = Number(transferAmountStr);
+    return Number.isFinite(transferVal) && transferVal > 0 ? transferVal : finalTotal;
+  }, [manualTotalStr, transferAmountStr]);
+
+  useEffect(() => {
+    let active = true;
+    if (!isOpen || paymentMethod !== 'โอนชำระ' || !normalizedPromptPay) {
+      setTransferQrDataUrl('');
+      return;
+    }
+    generatePromptPayQrDataUrl(normalizedPromptPay.displayTarget)
+      .then((res) => {
+        if (active) setTransferQrDataUrl(res?.dataUrl || '');
+      })
+      .catch(() => {
+        if (active) setTransferQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, paymentMethod, normalizedPromptPay]);
 
   if (!isOpen || !order) return null;
 
@@ -574,19 +608,43 @@ export const CheckBillModal: React.FC<CheckBillModalProps> = ({
                 </button>
               </div>
               {paymentMethod === 'โอนชำระ' && (
-                <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between gap-2 text-xs">
-                  <span className="font-bold text-emerald-950 shrink-0">ยอดโอนเข้า (บาท):</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={transferAmountStr}
-                    onChange={(e) => {
-                      setIsTransferAmountEdited(true);
-                      setTransferAmountStr(e.target.value);
-                    }}
-                    className="w-28 px-2.5 py-1 bg-white border border-emerald-300 rounded-lg text-right font-black text-emerald-800 tabular-nums focus:outline-none focus:border-emerald-600"
-                  />
+                <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-emerald-950 shrink-0">ยอดโอนเข้า (บาท):</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={transferAmountStr}
+                      onChange={(e) => {
+                        setIsTransferAmountEdited(true);
+                        setTransferAmountStr(e.target.value);
+                      }}
+                      className="w-28 px-2.5 py-1 bg-white border border-emerald-300 rounded-lg text-right font-black text-emerald-800 tabular-nums focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+                  {transferQrDataUrl ? (
+                    <div className="flex items-center gap-3 pt-2 border-t border-emerald-200/80">
+                      <img
+                        src={transferQrDataUrl}
+                        alt="QR พร้อมเพย์รับชำระ"
+                        className="w-24 h-24 rounded-xl border border-emerald-300 bg-white p-1 shrink-0 shadow-2xs"
+                      />
+                      <div className="min-w-0 space-y-1">
+                        <div className="font-black text-emerald-900 flex items-center gap-1">
+                          <QrCode className="w-3.5 h-3.5 shrink-0" />
+                          <span>QR พร้อมเพย์ (กำหนดยอดโอนเองได้)</span>
+                        </div>
+                        <p className="text-[11px] text-emerald-800 leading-snug">
+                          ให้ลูกค้าสแกน QR แล้วกรอกยอดโอน ฿{qrAmountForPreview.toLocaleString()} ด้วยตนเอง เมื่อกดยืนยันเช็คบิลระบบจะเล่นเสียงแจ้งเงินเข้าอัตโนมัติ
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-emerald-800">
+                      ตั้งค่าเบอร์/รหัสพร้อมเพย์ในแท็บ &quot;ตั้งค่าร้าน&quot; เพื่อสร้าง QR ล็อกยอดอัตโนมัติในหน้าเช็คบิล
+                    </p>
+                  )}
                 </div>
               )}
             </div>

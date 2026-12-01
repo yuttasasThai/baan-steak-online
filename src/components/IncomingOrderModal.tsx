@@ -60,6 +60,7 @@ export interface IncomingOrderModalProps {
   isSoundEnabled: boolean;
   onToggleSound: () => void;
   defaultPrepTimeMinutes?: number;
+  promptPayNumber?: string;
 }
 
 const STEP_LIST: OrderStatus[] = ['รับออเดอร์', 'กำลังทำ', 'ส่งออเดอร์', 'ส่งแล้ว'];
@@ -78,6 +79,7 @@ export const IncomingOrderModal: React.FC<IncomingOrderModalProps> = ({
   isSoundEnabled,
   onToggleSound,
   defaultPrepTimeMinutes = DEFAULT_SHOP_PREP_MINUTES,
+  promptPayNumber,
 }) => {
   // รวบรวมรายการออเดอร์ที่ใช้งาน
   const allOrdersList = useMemo(() => {
@@ -1055,6 +1057,7 @@ export const IncomingOrderModal: React.FC<IncomingOrderModalProps> = ({
         order={liveCheckBillOrder}
         menus={menus}
         defaultPrepTimeMinutes={defaultPrepTimeMinutes}
+        promptPayNumber={promptPayNumber}
         onClose={() => setCheckBillOrderId(null)}
         onNotify={(msg, type) => onNotify?.(msg, type)}
         onPrintAfterCheckout={(checkedOutOrd) => setReceiptOrder(checkedOutOrd)}

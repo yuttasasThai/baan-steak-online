@@ -24,6 +24,7 @@ import {
   Package,
   PhoneCall,
   Plus,
+  QrCode,
   RefreshCw,
   ShoppingBag,
   Smartphone,
@@ -39,7 +40,6 @@ import { CartItem, CategoryItem, DiningType, MenuItem, Order, PaymentMethod, Res
 import {
   calculateDeliveryFeeByDistance,
   calculateDistanceKm,
-  confirmOrderTransferPayment,
   createOrder,
   getCustomerRewardsByPhone,
   isDrinkCategory,
@@ -52,6 +52,7 @@ import heroImage from '../assets/IMG_20261007_161813.jpg';
 import { audioAlert } from '../utils/audioAlert';
 import { DeliveryMapPicker } from './DeliveryMapPicker';
 import { CustomerAppendOrderModal } from './CustomerAppendOrderModal';
+import { PromptPayPaymentModal } from './PromptPayPaymentModal';
 import { CURRENT_REVISION } from '../revisionInfo';
 import {
   estimateOrderPrepMinutes,
@@ -112,10 +113,9 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
   const [showManualTracker, setShowManualTracker] = useState(false);
   const [appendOrderTarget, setAppendOrderTarget] = useState<Order | null>(null);
 
-  // Payment method & transfer reporting states
+  // Payment method & QR gateway payment states
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('เงินสด');
-  const [customerMarkedPaid, setCustomerMarkedPaid] = useState(false);
-  const [reportingTransferOrderId, setReportingTransferOrderId] = useState<string | null>(null);
+  const [qrPaymentOrderNumber, setQrPaymentOrderNumber] = useState<string | null>(null);
   const [copiedPayText, setCopiedPayText] = useState(false);
 
   // Menu image zoom lightbox state
@@ -638,25 +638,6 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
     }
   };
 
-  const handleReportTransferFromTracker = async (order: Order) => {
-    if (reportingTransferOrderId) return;
-    setReportingTransferOrderId(order.id);
-    try {
-      const res = await confirmOrderTransferPayment(order, order.totalAmount, 'customer');
-      onNotify(
-        `✅ แจ้งโอนชำระยอด ฿${res.transferAmount.toLocaleString()} ให้ร้านทราบเรียบร้อยแล้ว`,
-        'success'
-      );
-    } catch (err) {
-      onNotify(
-        err instanceof Error && err.message ? err.message : 'ไม่สามารถแจ้งโอนเงินได้ กรุณาลองใหม่',
-        'error'
-      );
-    } finally {
-      setReportingTransferOrderId(null);
-    }
-  };
-
   // GPS Pinning for Customer Home Delivery
   const handleLocateCustomer = () => {
     if (!navigator.geolocation) {
@@ -802,7 +783,7 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
         settings?.defaultPrepTimeMinutes
       );
 
-      const isPaidTransfer = paymentMethod === 'โอนชำระ' && customerMarkedPaid;
+      const selectedTransferCheckout = paymentMethod === 'โอนชำระ';
       const orderNum = await createOrder({
         customerName: effectiveName,
         customerPhone: (isTableOrder || isTakeawayOrder) ? (customerPhone.trim() || '-') : customerPhone.trim(),
@@ -819,8 +800,7 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
         totalAmount: effectiveTotalAmount,
         earnedRewardsNotice: customerRewardsNotice,
         paymentMethod,
-        paymentStatus: isPaidTransfer ? 'paid' : 'unpaid',
-        ...(isPaidTransfer ? { transferAmount: effectiveTotalAmount } : {}),
+        paymentStatus: 'unpaid',
       });
 
       setCompletedOrderRewards([...customerRewardsNotice]);
@@ -850,10 +830,12 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
       setGpsLocation(null);
       setIsOutOfZoneProceed(null);
       setPaymentMethod('เงินสด');
-      setCustomerMarkedPaid(false);
+      if (selectedTransferCheckout) {
+        setQrPaymentOrderNumber(orderNum);
+      }
       onNotify(
-        isPaidTransfer
-          ? 'สั่งอาหารสำเร็จ พร้อมแจ้งยอดโอนชำระให้ร้านเรียบร้อย'
+        selectedTransferCheckout
+          ? 'สั่งอาหารสำเร็จ กรุณาสแกน QR พร้อมเพย์เพื่อชำระเงิน'
           : 'สั่งอาหารสำเร็จเรียบร้อย',
         'success'
       );
@@ -1253,16 +1235,11 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                         )}
                         <button
                           type="button"
-                          onClick={() => handleReportTransferFromTracker(ord)}
-                          disabled={reportingTransferOrderId === ord.id}
-                          className="w-full py-2 px-3 bg-emerald-600 hover:bg-emerald-700 active:scale-98 disabled:opacity-60 text-white font-black text-xs rounded-xl shadow-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                          onClick={() => setQrPaymentOrderNumber(ord.orderNumber)}
+                          className="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white font-black text-xs rounded-xl shadow-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
                         >
-                          {reportingTransferOrderId === ord.id ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Smartphone className="w-3.5 h-3.5" />
-                          )}
-                          <span>📲 แจ้งโอนชำระแล้ว (฿{ord.totalAmount.toLocaleString()})</span>
+                          <QrCode className="w-4 h-4" />
+                          <span>สแกน QR พร้อมเพย์ชำระเงิน (฿{ord.totalAmount.toLocaleString()})</span>
                         </button>
                       </div>
                     )
@@ -2483,10 +2460,7 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      setPaymentMethod('เงินสด');
-                      setCustomerMarkedPaid(false);
-                    }}
+                    onClick={() => setPaymentMethod('เงินสด')}
                     className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition flex items-center justify-center gap-1.5 cursor-pointer ${
                       paymentMethod === 'เงินสด'
                         ? 'bg-stone-900 text-white border-stone-900 shadow-xs'
@@ -2505,19 +2479,31 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                         : 'bg-white text-stone-700 border-stone-200 hover:bg-emerald-50'
                     }`}
                   >
-                    <Smartphone className="w-4 h-4" />
-                    <span>📲 โอนชำระเงิน</span>
+                    <QrCode className="w-4 h-4" />
+                    <span>📲 สแกน QR พร้อมเพย์</span>
                   </button>
                 </div>
 
                 {paymentMethod === 'โอนชำระ' && (
                   <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl space-y-2 text-xs text-emerald-950">
-                    {(settings?.promptPayNumber || settings?.bankAccountNumber) ? (
+                    <div className="flex items-start gap-2">
+                      <QrCode className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5 leading-relaxed">
+                        <div className="font-black text-emerald-950">
+                          ระบบจะสร้าง QR Code พร้อมเพย์ให้สแกนทันทีหลังกดสั่ง (กำหนดยอดโอน ฿{(diningType === 'ส่งอาหารที่บ้าน' ? totalAmount : foodSubtotal).toLocaleString()} เองได้)
+                        </div>
+                        <p className="text-[11px] text-emerald-800">
+                          สแกน QR ผ่านแอปธนาคารและกรอกยอดโอนด้วยตนเองได้เลย ไม่ต้องติ๊กเลือกใดๆ เพิ่มครับ
+                        </p>
+                      </div>
+                    </div>
+
+                    {(settings?.promptPayNumber || settings?.bankAccountNumber) && (
                       <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-2.5 rounded-lg border border-emerald-200">
                         <div className="space-y-0.5 text-[11px]">
                           {settings?.promptPayNumber && (
                             <div>
-                              พร้อมเพย์: <strong className="text-emerald-900">{settings.promptPayNumber}</strong>
+                              พร้อมเพย์ร้าน: <strong className="text-emerald-900">{settings.promptPayNumber}</strong>
                             </div>
                           )}
                           {settings?.bankAccountNumber && (
@@ -2541,27 +2527,7 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                           <span>{copiedPayText ? 'คัดลอกแล้ว' : 'คัดลอกเลขบัญชี'}</span>
                         </button>
                       </div>
-                    ) : (
-                      <p className="text-[11px] text-emerald-800 font-medium">
-                        สามารถสแกนหรือโอนชำระตามช่องทางหน้าร้าน แล้วติ๊กแจ้งยืนยันด้านล่างได้เลยครับ
-                      </p>
                     )}
-
-                    <label className="flex items-start gap-2 cursor-pointer select-none pt-0.5">
-                      <input
-                        type="checkbox"
-                        checked={customerMarkedPaid}
-                        onChange={(e) => setCustomerMarkedPaid(e.target.checked)}
-                        className="mt-0.5 w-4 h-4 rounded accent-emerald-600 cursor-pointer"
-                      />
-                      <span className="font-bold text-emerald-950 leading-snug">
-                        ✅ โอนเงินยอด{' '}
-                        <strong className="text-emerald-700">
-                          ฿{(diningType === 'ส่งอาหารที่บ้าน' ? totalAmount : foodSubtotal).toLocaleString()}
-                        </strong>{' '}
-                        เรียบร้อยแล้ว (ส่งเสียงแจ้งร้านทันที)
-                      </span>
-                    </label>
                   </div>
                 )}
               </div>
@@ -2696,9 +2662,26 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
               ทางร้าน {SHOP_INFO.name} ได้รับรายการแล้ว จะรีบโทรยืนยันและนำส่งความอร่อยถึงบ้านครับ
             </p>
 
+            {(() => {
+              const matchedCompleted = orders.find((o) => o.orderNumber === completedOrderNumber);
+              if (matchedCompleted?.paymentMethod === 'โอนชำระ' && matchedCompleted?.paymentStatus !== 'paid') {
+                return (
+                  <button
+                    type="button"
+                    onClick={() => setQrPaymentOrderNumber(completedOrderNumber)}
+                    className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm rounded-xl transition shadow-sm flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <QrCode className="w-4 h-4" />
+                    <span>สแกน QR พร้อมเพย์ชำระเงิน (฿{matchedCompleted.totalAmount.toLocaleString()})</span>
+                  </button>
+                );
+              }
+              return null;
+            })()}
+
             <button
               onClick={() => setCompletedOrderNumber(null)}
-              className="w-full py-3 bg-red-600 hover:bg-red-700 text-white font-bold text-sm rounded-xl transition shadow-sm"
+              className="w-full py-3 bg-red-600 hover:bg-red-700 text-white font-bold text-sm rounded-xl transition shadow-sm cursor-pointer"
             >
               ตกลง
             </button>
@@ -2946,6 +2929,16 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
         order={appendOrderTarget}
         menus={menus}
         defaultPrepTimeMinutes={settings?.defaultPrepTimeMinutes}
+        onNotify={onNotify}
+      />
+
+      {/* Modal สแกน QR พร้อมเพย์ชำระเงิน + เชื่อม Payment Gateway อัตโนมัติ */}
+      <PromptPayPaymentModal
+        isOpen={Boolean(qrPaymentOrderNumber)}
+        onClose={() => setQrPaymentOrderNumber(null)}
+        order={orders.find((o) => o.orderNumber === qrPaymentOrderNumber) || null}
+        settings={settings}
+        isAdminMode={isAdmin}
         onNotify={onNotify}
       />
     </div>

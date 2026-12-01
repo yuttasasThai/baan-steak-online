@@ -19,6 +19,7 @@ import {
   Phone,
   Plus,
   Printer,
+  QrCode,
   ShoppingBag,
   Smartphone,
   Store,
@@ -30,7 +31,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { DiningType, MenuItem, Order, OrderStatus, RestaurantTable } from '../types';
+import { DiningType, MenuItem, Order, OrderStatus, RestaurantTable, ShopSettings } from '../types';
 import {
   adjustOrderPrepTime,
   cancelOrder,
@@ -59,11 +60,13 @@ import { CircularStatusStepper, OrderCompletionBadge } from './CircularStatusSte
 import { OrderStatusModal } from './OrderStatusModal';
 import { CheckBillModal } from './CheckBillModal';
 import { TableDetailModal } from './TableDetailModal';
+import { PromptPayPaymentModal } from './PromptPayPaymentModal';
 
 interface AdminOrdersManagerProps {
   orders: Order[];
   menus?: MenuItem[];
   tables?: RestaurantTable[];
+  settings?: ShopSettings;
   defaultPrepTimeMinutes?: number;
   onNotify: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
@@ -268,6 +271,7 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
   orders,
   menus = [],
   tables = [],
+  settings,
   defaultPrepTimeMinutes = DEFAULT_SHOP_PREP_MINUTES,
   onNotify,
 }) => {
@@ -288,9 +292,10 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
   const [createOrderPresetTable, setCreateOrderPresetTable] = useState<string | undefined>(undefined);
   const [orderToAppend, setOrderToAppend] = useState<Order | null>(null);
 
-  // Dedicated Popups: Circular Status Popup, Check-Bill Summary Popup, Real-time Table Popup
+  // Dedicated Popups: Circular Status Popup, Check-Bill Summary Popup, Real-time Table Popup, QR Payment Popup
   const [statusModalOrderId, setStatusModalOrderId] = useState<string | null>(null);
   const [checkBillOrderId, setCheckBillOrderId] = useState<string | null>(null);
+  const [qrModalOrderId, setQrModalOrderId] = useState<string | null>(null);
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
 
   // Audio alert state (global audio alert is managed in App.tsx)
@@ -375,6 +380,27 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
   const handleTestSound = () => {
     audioAlert.testVoiceAlert({ tableNumber: 1, deliveryType: 'มาทานที่ร้าน' }, 'รับออเดอร์');
     onNotify('📢 กำลังเล่นเสียงพูด: "ออเดอร์ของ โต๊ะที่ 1 ทานที่ร้าน รับออเดอร์"', 'info');
+  };
+
+  const handleTestTransferSound = () => {
+    const res = audioAlert.playTransferPaymentReceivedAlert({
+      amount: 350,
+      bypassEnabledCheck: true,
+      dedupKey: `test_transfer_${Date.now()}`,
+    });
+    if (!res.speechSupported) {
+      onNotify(
+        '⚠️ เบราว์เซอร์นี้ไม่รองรับเสียงพูดภาษาไทย กรุณาเปิดผ่าน Google Chrome และเปิดเสียงสื่อ (Media Volume)',
+        'error'
+      );
+    } else if (!res.hasThaiVoice) {
+      onNotify(
+        '🔊 เล่นเสียงแจ้งเตือนแล้ว (หากไม่ได้ยินเสียงพูดภาษาไทย ให้เปิด Google Chrome หรือเปิด TTS ภาษาไทย และเพิ่มเสียงสื่อ)',
+        'info'
+      );
+    } else {
+      onNotify('💰 กำลังเล่นเสียง: "เงินเข้าแล้ว ยอดโอน 350 บาท"', 'success');
+    }
   };
 
   const handleFreeTable = async (tableNumber: number | string) => {
@@ -593,6 +619,11 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
   const liveCheckBillOrder = useMemo(
     () => (checkBillOrderId ? normalizedOrders.find((o) => o.id === checkBillOrderId) || null : null),
     [normalizedOrders, checkBillOrderId]
+  );
+
+  const liveQrModalOrder = useMemo(
+    () => (qrModalOrderId ? normalizedOrders.find((o) => o.id === qrModalOrderId) || null : null),
+    [normalizedOrders, qrModalOrderId]
   );
 
   const liveSelectedTable = useMemo(
@@ -843,45 +874,63 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
         </div>
       </div>
 
-      {/* 2. เสียงเตือนเวลาออเดอร์เข้า & ปุ่มทดสอบเสียง */}
-      <div className="bg-amber-50 border border-amber-200 rounded-2xl p-2.5 px-3 flex flex-wrap items-center justify-between gap-2 text-xs w-full max-w-full min-w-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={toggleAudio}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-black transition active:scale-95 shadow-2xs cursor-pointer ${
-              isAudioEnabled
-                ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                : 'bg-stone-200 text-stone-600 hover:bg-stone-300'
-            }`}
-            title={isAudioEnabled ? 'คลิกเพื่อปิดเสียงเตือน' : 'คลิกเพื่อเปิดเสียงเตือน'}
-          >
-            {isAudioEnabled ? (
-              <>
-                <Volume2 className="w-3.5 h-3.5" />
-                <span>เสียงเตือน: เปิดอยู่</span>
-              </>
-            ) : (
-              <>
-                <VolumeX className="w-3.5 h-3.5" />
-                <span>เสียงเตือน: ปิดอยู่</span>
-              </>
-            )}
-          </button>
-          <span className="text-stone-600 text-[11px] hidden sm:inline">
-            🔔 มีเสียงเตือนพูด "มีออเดอร์เข้า" อัตโนมัติเมื่อมีออเดอร์ใหม่เข้ามา
-          </span>
-        </div>
+      {/* 2. เสียงเตือนเวลาออเดอร์เข้า & เงินเข้า + ปุ่มทดสอบเสียง */}
+      <div className="bg-amber-50 border border-amber-200 rounded-2xl p-2.5 px-3 flex flex-col gap-2 text-xs w-full max-w-full min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={toggleAudio}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-black transition active:scale-95 shadow-2xs cursor-pointer ${
+                isAudioEnabled
+                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                  : 'bg-stone-200 text-stone-600 hover:bg-stone-300'
+              }`}
+              title={isAudioEnabled ? 'คลิกเพื่อปิดเสียงเตือน' : 'คลิกเพื่อเปิดเสียงเตือน'}
+            >
+              {isAudioEnabled ? (
+                <>
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>เสียงเตือน: เปิดอยู่</span>
+                </>
+              ) : (
+                <>
+                  <VolumeX className="w-3.5 h-3.5" />
+                  <span>เสียงเตือน: ปิดอยู่</span>
+                </>
+              )}
+            </button>
+            <span className="text-stone-600 text-[11px] hidden md:inline">
+              🔔 แจ้งเตือนอัตโนมัติทั้งออเดอร์เข้าและ &quot;เงินเข้าแล้ว&quot;
+            </span>
+          </div>
 
-        <button
-          type="button"
-          onClick={handleTestSound}
-          className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-stone-100 text-amber-900 border border-amber-300 rounded-xl font-black text-xs active:scale-95 transition shadow-2xs cursor-pointer"
-          title="กดเพื่อทดสอบเสียงเตือน 'มีออเดอร์เข้า' และปลดล็อกเสียงบนเบราว์เซอร์"
-        >
-          <Bell className="w-3.5 h-3.5 text-red-600" />
-          <span>🔊 ทดสอบเสียง</span>
-        </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleTestSound}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-white hover:bg-stone-100 text-amber-900 border border-amber-300 rounded-xl font-black text-xs active:scale-95 transition shadow-2xs cursor-pointer"
+              title="กดเพื่อทดสอบเสียงเตือน 'มีออเดอร์เข้า' และปลดล็อกเสียงบนเบราว์เซอร์"
+            >
+              <Bell className="w-3.5 h-3.5 text-red-600" />
+              <span>ทดสอบเสียงออเดอร์</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleTestTransferSound}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-black text-xs active:scale-95 transition shadow-2xs cursor-pointer"
+              title="กดเพื่อทดสอบเสียง 'เงินเข้าแล้ว ยอดโอน 350 บาท' และปลดล็อกเสียงบนเบราว์เซอร์"
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              <span>ทดสอบเสียงเงินเข้า</span>
+            </button>
+          </div>
+        </div>
+        {!isAudioEnabled && (
+          <div className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-2.5 py-1.5">
+            🔇 ตอนนี้ปิดเสียงเตือนอยู่ — กดปุ่ม &quot;เสียงเตือน: ปิดอยู่&quot; ด้านบนให้เป็นสีเขียว เพื่อให้เครื่องพูดแจ้งเมื่อมีออเดอร์หรือเงินเข้าครับ
+          </div>
+        )}
       </div>
 
       {/* 2.2 KITCHEN SERVICE-SPEED SLA SUMMARY BAR (ความเร็วครัววันนี้) */}
@@ -2096,18 +2145,28 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
         }
 
         if (canConfirmDetailTransfer) {
-          dockItems.push({
-            key: 'confirm-transfer',
-            label: 'ยืนยันโอน',
-            title: 'ยืนยันลูกค้าโอนเงินเข้าแล้ว (เปิด Popup)',
-            tone: 'emerald',
-            icon: <Smartphone className="w-5 h-5 drop-shadow-2xs" />,
-            disabled: confirmingTransferId === liveDetailOrder.id,
-            onClick: () => {
-              setTransferPopupAmount(String(liveDetailOrder.totalAmount));
-              setDetailActionPopup('confirm-transfer');
+          dockItems.push(
+            {
+              key: 'qr-pay',
+              label: 'QR รับเงิน',
+              title: 'สร้าง QR Code พร้อมเพย์ให้ลูกค้าสแกนและตรวจสอบยอดเข้า (เปิด Popup)',
+              tone: 'teal',
+              icon: <QrCode className="w-5 h-5 drop-shadow-2xs" />,
+              onClick: () => setQrModalOrderId(liveDetailOrder.id),
             },
-          });
+            {
+              key: 'confirm-transfer',
+              label: 'ยืนยันโอน',
+              title: 'ยืนยันลูกค้าโอนเงินเข้าแล้ว (เปิด Popup)',
+              tone: 'emerald',
+              icon: <Smartphone className="w-5 h-5 drop-shadow-2xs" />,
+              disabled: confirmingTransferId === liveDetailOrder.id,
+              onClick: () => {
+                setTransferPopupAmount(String(liveDetailOrder.totalAmount));
+                setDetailActionPopup('confirm-transfer');
+              },
+            }
+          );
         }
 
         dockItems.push({
@@ -2873,6 +2932,7 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
         order={liveCheckBillOrder}
         menus={menus}
         defaultPrepTimeMinutes={defaultPrepTimeMinutes}
+        promptPayNumber={settings?.promptPayNumber}
         onClose={() => {
           setCheckBillOrderId(null);
           if (detailOrder && liveCheckBillOrder?.id === detailOrder.id) {
@@ -2897,6 +2957,16 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
         }}
         onOpenCheckBill={(ord) => setCheckBillOrderId(ord.id)}
         onPrintOrder={(ord) => setReceiptOrder(ord)}
+        onNotify={onNotify}
+      />
+
+      {/* 15. PROMPTPAY QR CODE & GATEWAY COLLECTION MODAL */}
+      <PromptPayPaymentModal
+        isOpen={Boolean(liveQrModalOrder)}
+        onClose={() => setQrModalOrderId(null)}
+        order={liveQrModalOrder}
+        settings={settings}
+        isAdminMode={true}
         onNotify={onNotify}
       />
     </div>

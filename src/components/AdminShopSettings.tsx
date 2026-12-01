@@ -21,6 +21,7 @@ import {
   MapPin,
   MessageCircle,
   PhoneCall,
+  QrCode,
   Save,
   Send,
   ShieldCheck,
@@ -37,9 +38,16 @@ import { updateShopSettings } from '../services/menuService';
 import { sendTestNotification } from '../services/notificationService';
 import { AdminHeroImageManager } from './AdminHeroImageManager';
 import { AdminLinkManagerModal } from './AdminLinkManagerModal';
-import { CURRENT_REVISION, getRevisionFileName } from '../revisionInfo';
+import { PromptPayPaymentModal } from './PromptPayPaymentModal';
+import {
+  CURRENT_REVISION,
+  getExportRunSequence,
+  getRevisionFileName,
+  incrementExportRunSequence,
+} from '../revisionInfo';
 import { DEFAULT_SHOP_PREP_MINUTES } from '../utils/orderPrepUtils';
 import { audioAlert } from '../utils/audioAlert';
+import { normalizePromptPayTarget } from '../utils/promptpayQr';
 
 interface AdminShopSettingsProps {
   settings: ShopSettings;
@@ -139,6 +147,28 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
   const [bankName, setBankName] = useState<string>(settings.bankName || '');
   const [bankAccountNumber, setBankAccountNumber] = useState<string>(settings.bankAccountNumber || '');
   const [bankAccountName, setBankAccountName] = useState<string>(settings.bankAccountName || '');
+  const [paymentGatewayMode, setPaymentGatewayMode] = useState<'auto' | 'omise_promptpay' | 'promptpay_qr'>(
+    settings.paymentGatewayMode || 'auto'
+  );
+  const [isQrPreviewOpen, setIsQrPreviewOpen] = useState(false);
+  const [exportRunSeq, setExportRunSeq] = useState(() => getExportRunSequence());
+  const [gatewayEnvStatus, setGatewayEnvStatus] = useState<{
+    omiseConfigured: boolean;
+    isOmiseTestMode: boolean;
+    slipVerifyConfigured: boolean;
+    slipVerifyProvider: 'slipok' | 'thunder' | null;
+    webhookConfigured: boolean;
+    webhookEndpointPath: string;
+  } | null>(null);
+
+  useEffect(() => {
+    fetch('/api/payments/gateway-config')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.success) setGatewayEnvStatus(data);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (typeof settings.shopLatitude === 'number' && !isNaN(settings.shopLatitude)) {
@@ -154,6 +184,7 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
     setBankName(settings.bankName || '');
     setBankAccountNumber(settings.bankAccountNumber || '');
     setBankAccountName(settings.bankAccountName || '');
+    setPaymentGatewayMode(settings.paymentGatewayMode || 'auto');
   }, [
     settings.shopLatitude,
     settings.shopLongitude,
@@ -162,6 +193,7 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
     settings.bankName,
     settings.bankAccountNumber,
     settings.bankAccountName,
+    settings.paymentGatewayMode,
   ]);
 
   const [isSaving, setIsSaving] = useState(false);
@@ -254,6 +286,7 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
         bankName: bankName.trim(),
         bankAccountNumber: bankAccountNumber.trim(),
         bankAccountName: bankAccountName.trim(),
+        paymentGatewayMode,
       });
 
       onNotify('บันทึกการตั้งค่าร้าน, LINE Official Account และระบบแจ้งเตือนเรียบร้อยแล้ว', 'success');
@@ -550,24 +583,33 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
         <div className="p-3 bg-stone-800/90 rounded-xl border border-stone-700 text-xs text-stone-200 flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="space-y-0.5 text-left w-full sm:w-auto">
             <span className="font-bold text-amber-300 flex items-center gap-1">
-              <span>🏷️ ป้องกันชื่อซ้ำ:</span>
+              <span>🏷️ รันเลข Revision &amp; รอบดาวน์โหลด (#{String(exportRunSeq).padStart(2, '0')}):</span>
             </span>
             <p className="text-[11px] font-mono text-stone-300 truncate max-w-sm">
-              {getRevisionFileName(CURRENT_REVISION.revisionCode)}
+              {getRevisionFileName(CURRENT_REVISION.revisionCode, { runSeq: exportRunSeq })}
             </p>
           </div>
           <div className="flex items-center gap-2 w-full sm:w-auto">
-            <a
-              href={`/api/export-source?rev=${encodeURIComponent(CURRENT_REVISION.revisionCode)}&t=${Date.now()}`}
-              download={getRevisionFileName(CURRENT_REVISION.revisionCode)}
+            <button
+              type="button"
               onClick={() => {
-                onNotify('📥 เริ่มดาวน์โหลดไฟล์ ZIP ลงในโทรศัพท์ Android เรียบร้อยแล้ว', 'success');
+                const targetName = getRevisionFileName(CURRENT_REVISION.revisionCode, { runSeq: exportRunSeq });
+                const url = `/api/export-source?rev=${encodeURIComponent(CURRENT_REVISION.revisionCode)}&seq=${exportRunSeq}&t=${Date.now()}`;
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = targetName;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                const nextSeq = incrementExportRunSequence();
+                setExportRunSeq(nextSeq);
+                onNotify(`📥 เริ่มดาวน์โหลด ${targetName} แล้ว (รอบถัดไปจะเป็น r${String(nextSeq).padStart(2, '0')})`, 'success');
               }}
               className="flex-1 sm:flex-initial px-4 py-2 bg-red-600 hover:bg-red-700 active:scale-95 text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>ดาวน์โหลด ZIP</span>
-            </a>
+            </button>
             {onNavigateToExport && (
               <button
                 type="button"
@@ -1225,38 +1267,87 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
           </div>
         </div>
 
-        {/* 5.6 PromptPay / Bank Transfer & Voice Alert Card */}
+        {/* 5.6 PromptPay QR, Payment Gateway & Voice Alert Card */}
         <div className="bg-white rounded-2xl p-5 border border-stone-200 shadow-sm space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-100">
             <div className="flex items-center gap-2 text-sm font-bold text-stone-800">
               <CreditCard className="w-4 h-4 text-emerald-600" />
-              <span>ข้อมูลรับโอนชำระ (พร้อมเพย์ / ธนาคาร) &amp; เสียงแจ้งเตือนเงินเข้า</span>
+              <span>พร้อมเพย์ QR Code, Payment Gateway &amp; เสียงเงินเข้า</span>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                audioAlert.playTransferPaymentReceivedAlert({
-                  amount: 350,
-                  bypassEnabledCheck: true,
-                  dedupKey: `test_${Date.now()}`,
-                });
-                onNotify('🔊 ทดสอบเสียงแจ้งเตือน: "เงินเข้าแล้ว ยอดโอน 350 บาท"', 'success');
-              }}
-              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer"
-            >
-              <Volume2 className="w-3.5 h-3.5" />
-              <span>🔊 ทดสอบเสียง &quot;เงินเข้าแล้ว&quot;</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setIsQrPreviewOpen(true)}
+                className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                <span>ดูตัวอย่าง QR รับเงิน</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  audioAlert.playTransferPaymentReceivedAlert({
+                    amount: 350,
+                    bypassEnabledCheck: true,
+                    dedupKey: `test_${Date.now()}`,
+                  });
+                  onNotify('🔊 ทดสอบเสียงแจ้งเตือน: "เงินเข้าแล้ว ยอดโอน 350 บาท"', 'success');
+                }}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                <span>🔊 ทดสอบเสียง &quot;เงินเข้าแล้ว&quot;</span>
+              </button>
+            </div>
           </div>
 
           <p className="text-xs text-stone-600 leading-relaxed">
-            ข้อมูลบัญชีนี้จะแสดงให้ลูกค้าเห็นเมื่อเลือกชำระแบบ <strong>โอนชำระ</strong> และเมื่อลูกค้ากดยืนยันโอนเงินหรือแอดมินกดยืนยันโอนเข้า เครื่องหลังร้านจะมีเสียงพูดแจ้งทันทีว่า <strong>&quot;เงินเข้าแล้ว ยอดโอน ... บาท&quot;</strong>
+            ระบบจะสร้าง <strong>QR Code พร้อมเพย์ (แบบกำหนดยอดโอนเองได้)</strong> ให้ลูกค้าสแกนจ่ายทันทีหลังสั่งซื้อ และเมื่อ Payment Gateway ได้รับเงิน หรือกดยืนยันยอดโอน เครื่องร้านจะส่งเสียงพูดทันทีว่า <strong>&quot;เงินเข้าแล้ว ยอดโอน ... บาท&quot;</strong>
           </p>
+
+          {/* Gateway Connection Status Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+            <div className={`p-3 rounded-xl border ${normalizePromptPayTarget(promptPayNumber) ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200'}`}>
+              <div className="font-black text-stone-900 flex items-center justify-between">
+                <span>1. พร้อมเพย์ QR ร้าน</span>
+                <span>{normalizePromptPayTarget(promptPayNumber) ? '🟢 พร้อม' : '🟡 รอกรอกเบอร์'}</span>
+              </div>
+              <p className="text-[11px] text-stone-600 mt-1">
+                สร้าง QR พร้อมเพย์จากเบอร์พร้อมเพย์ร้าน (ให้ลูกค้ากรอกยอดโอนเองได้)
+              </p>
+            </div>
+
+            <div className={`p-3 rounded-xl border ${gatewayEnvStatus?.omiseConfigured ? 'bg-emerald-50 border-emerald-200' : 'bg-stone-50 border-stone-200'}`}>
+              <div className="font-black text-stone-900 flex items-center justify-between">
+                <span>2. Omise PromptPay</span>
+                <span>
+                  {gatewayEnvStatus?.omiseConfigured
+                    ? gatewayEnvStatus.isOmiseTestMode
+                      ? '🟢 Test Mode'
+                      : '🟢 Live'
+                    : '⚪ ยังไม่เชื่อม'}
+                </span>
+              </div>
+              <p className="text-[11px] text-stone-600 mt-1">
+                ตั้งค่า <code className="font-mono bg-white px-1 rounded">OMISE_SECRET_KEY</code> ใน Secrets เพื่อเช็กเงินเข้าอัตโนมัติ 100%
+              </p>
+            </div>
+
+            <div className={`p-3 rounded-xl border ${gatewayEnvStatus?.slipVerifyConfigured ? 'bg-emerald-50 border-emerald-200' : 'bg-stone-50 border-stone-200'}`}>
+              <div className="font-black text-stone-900 flex items-center justify-between">
+                <span>3. ตรวจสลิป (SlipOK/Thunder)</span>
+                <span>{gatewayEnvStatus?.slipVerifyConfigured ? `🟢 ${gatewayEnvStatus.slipVerifyProvider}` : '⚪ ยังไม่เชื่อม'}</span>
+              </div>
+              <p className="text-[11px] text-stone-600 mt-1">
+                ตั้งค่า <code className="font-mono bg-white px-1 rounded">SLIPOK_API_KEY</code> หรือ <code className="font-mono bg-white px-1 rounded">THUNDER_API_KEY</code> ใน Secrets
+              </p>
+            </div>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <div>
               <label className="block font-semibold text-stone-700 mb-1">
-                เบอร์พร้อมเพย์ / เลขประจำตัวพร้อมเพย์
+                เบอร์พร้อมเพย์ / เลขประจำตัวพร้อมเพย์ (สำคัญสำหรับสร้าง QR)
               </label>
               <input
                 type="text"
@@ -1266,6 +1357,21 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
                 placeholder="เช่น 0850451606"
                 className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl font-mono font-semibold focus:outline-none focus:border-emerald-500 focus:bg-white"
               />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-stone-700 mb-1">
+                โหมดการทำงาน QR ชำระเงิน
+              </label>
+              <select
+                value={paymentGatewayMode}
+                onChange={(e) => setPaymentGatewayMode(e.target.value as 'auto' | 'omise_promptpay' | 'promptpay_qr')}
+                className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl font-semibold focus:outline-none focus:border-emerald-500 focus:bg-white"
+              >
+                <option value="auto">อัตโนมัติ (QR พร้อมเพย์ร้าน กำหนดยอดโอนเองได้)</option>
+                <option value="omise_promptpay">Omise PromptPay Gateway เท่านั้น (ล็อกยอดอัตโนมัติ)</option>
+                <option value="promptpay_qr">PromptPay QR พร้อมเพย์ร้าน (+ ตรวจสลิปถ้าตั้งค่า)</option>
+              </select>
             </div>
 
             <div>
@@ -1296,7 +1402,7 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
               />
             </div>
 
-            <div>
+            <div className="sm:col-span-2">
               <label className="block font-semibold text-stone-700 mb-1">
                 ชื่อบัญชี
               </label>
@@ -1308,6 +1414,13 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
                 placeholder="เช่น บจก./คุณ บ้านสเต็กออนไลน์"
                 className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl font-medium focus:outline-none focus:border-emerald-500 focus:bg-white"
               />
+            </div>
+          </div>
+
+          <div className="p-3 bg-stone-50 border border-stone-200 rounded-xl text-[11px] text-stone-600 space-y-1">
+            <div className="font-bold text-stone-800">Webhook Endpoint URL (สำหรับวางใน Omise Dashboard):</div>
+            <div className="font-mono text-emerald-800 bg-white px-2.5 py-1.5 rounded-lg border border-stone-200 break-all select-all">
+              {typeof window !== 'undefined' ? `${window.location.origin}/api/payments/webhook` : '/api/payments/webhook'}
             </div>
           </div>
         </div>
@@ -1331,6 +1444,24 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
         onClose={() => setIsLinkModalOpen(false)}
         onNotify={onNotify}
         initialTab={linkModalInitialTab}
+      />
+
+      {/* Preview PromptPay QR Modal */}
+      <PromptPayPaymentModal
+        isOpen={isQrPreviewOpen}
+        onClose={() => setIsQrPreviewOpen(false)}
+        amountFallback={350}
+        settings={{
+          ...settings,
+          promptPayNumber: promptPayNumber.trim(),
+          bankName: bankName.trim(),
+          bankAccountNumber: bankAccountNumber.trim(),
+          bankAccountName: bankAccountName.trim(),
+          paymentGatewayMode,
+        }}
+        isAdminMode={true}
+        isPreviewOnly={true}
+        onNotify={onNotify}
       />
     </div>
   );
