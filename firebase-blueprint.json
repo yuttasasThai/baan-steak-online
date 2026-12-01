@@ -7,16 +7,26 @@
       "properties": {
         "name": { "type": "string", "maxLength": 120 },
         "price": { "type": "number" },
-        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "cost": { "type": "number" },
+        "prepTimeMinutes": { "type": "number" },
+        "trackStock": { "type": "boolean" },
+        "stockCount": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 900000 },
         "description": { "type": "string", "maxLength": 800 },
         "category": { "type": "string", "maxLength": 60 },
         "isAvailable": { "type": "boolean" },
         "isPublished": { "type": "boolean" },
         "orderIndex": { "type": "number" },
         "createdAt": { "type": "string" },
-        "updatedAt": { "type": "string" }
+        "updatedAt": { "type": "string" },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "updatedBy": { "type": "string", "maxLength": 120 },
+        "createdSourceAppVersion": { "type": "string", "maxLength": 60 },
+        "updatedSourceAppVersion": { "type": "string", "maxLength": 60 },
+        "createdHost": { "type": "string", "maxLength": 160 },
+        "updatedHost": { "type": "string", "maxLength": 160 }
       },
-      "required": ["name", "price", "category", "isAvailable", "isPublished", "orderIndex"]
+      "required": ["name", "price", "category", "isAvailable", "isPublished", "orderIndex", "createdBy"]
     },
     "CategoryItem": {
       "title": "CategoryItem",
@@ -33,18 +43,49 @@
       "description": "Food delivery order from customer to Baan Steak Online",
       "type": "object",
       "properties": {
+        "orderNumber": { "type": "string", "maxLength": 40 },
         "customerName": { "type": "string", "maxLength": 100 },
         "customerPhone": { "type": "string", "maxLength": 30 },
         "address": { "type": "string", "maxLength": 500 },
+        "deliveryType": { "type": "string", "maxLength": 50 },
         "deliveryArea": { "type": "string", "maxLength": 60 },
         "deliveryFee": { "type": "number" },
+        "items": { "type": "array" },
         "subtotal": { "type": "number" },
         "totalAmount": { "type": "number" },
         "status": { "type": "string", "maxLength": 50 },
+        "tableNumber": { "type": "number" },
+        "estimatedPrepMinutes": { "type": "number" },
+        "cookingStartedAt": { "type": "string" },
+        "readyAt": { "type": "string" },
+        "cancelledItemsCount": { "type": "number" },
+        "paymentMethod": { "type": "string", "maxLength": 30 },
+        "paymentStatus": { "type": "string", "maxLength": 20 },
+        "transferAmount": { "type": "number" },
+        "transferReportedAt": { "type": "string" },
+        "paidAt": { "type": "string" },
+        "paymentGateway": { "type": "string", "maxLength": 40 },
+        "paymentChargeId": { "type": "string", "maxLength": 100 },
+        "paymentRef": { "type": "string", "maxLength": 120 },
+        "paymentQrPayload": { "type": "string", "maxLength": 1000 },
+        "checkedOutAt": { "type": "string" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },
-      "required": ["customerName", "customerPhone", "address", "deliveryFee", "totalAmount", "status"]
+      "required": ["orderNumber", "totalAmount", "status"]
+    },
+    "DailyExpenseRecord": {
+      "title": "DailyExpenseRecord",
+      "description": "Daily expense records for profit calculation (Revenue - (Cost + Expense))",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "maxLength": 20 },
+        "thaiDate": { "type": "string", "maxLength": 50 },
+        "totalExpense": { "type": "number" },
+        "items": { "type": "array" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["dateKey", "totalExpense"]
     },
     "CustomerRecord": {
       "title": "CustomerRecord",
@@ -57,7 +98,37 @@
         "orderCount": { "type": "number" },
         "lastOrderMonthYear": { "type": "string", "maxLength": 30 }
       },
-      "required": ["name", "phone", "orderCount"]
+      "required": ["phone", "orderCount"]
+    },
+    "ShopSettings": {
+      "title": "ShopSettings",
+      "description": "Shop configuration, permanent initialization lock, and table configurations",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 100 },
+        "slogan": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "isOpen": { "type": "boolean" },
+        "menusInitialized": { "type": "boolean" },
+        "heroBannerUrl": { "type": "string" },
+        "lineEnabled": { "type": "boolean" },
+        "lineNotifyEnabled": { "type": "boolean" },
+        "lineNotifyToken": { "type": "string", "maxLength": 256 },
+        "webhookUrl": { "type": "string", "maxLength": 500 },
+        "lineNotifySendOnCreate": { "type": "boolean" },
+        "recommendedMenuMode": { "type": "string", "maxLength": 20 },
+        "recommendedMenuIds": { "type": "array" },
+        "defaultPrepTimeMinutes": { "type": "number" },
+        "promptPayNumber": { "type": "string", "maxLength": 40 },
+        "bankName": { "type": "string", "maxLength": 80 },
+        "bankAccountNumber": { "type": "string", "maxLength": 40 },
+        "bankAccountName": { "type": "string", "maxLength": 120 },
+        "paymentGatewayMode": { "type": "string", "maxLength": 30 },
+        "tables": { "type": "array" },
+        "tableCount": { "type": "number" },
+        "updatedBy": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string" }
+      }
     }
   },
   "firestore": {
@@ -73,9 +144,17 @@
       "schema": "Order",
       "description": "Customer orders submitted from web"
     },
+    "/daily_expenses/{expenseId}": {
+      "schema": "DailyExpenseRecord",
+      "description": "Daily expense records keyed by YYYY-MM-DD"
+    },
     "/customers/{customerId}": {
       "schema": "CustomerRecord",
       "description": "Customer order history records"
+    },
+    "/settings/{settingId}": {
+      "schema": "ShopSettings",
+      "description": "Shop settings and table configurations"
     }
   }
 }
