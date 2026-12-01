@@ -281,6 +281,69 @@ export function App() {
   const prevPendingCountRef = useRef<number | null>(null);
   const hasSeededTransferKeysRef = useRef(false);
 
+  // Global real-time transfer payment received voice announcement ("เงินเข้าแล้ว ยอดโอน X บาท")
+  // Placed before incoming-order loop so transfer speech gets priority when a paid transfer order arrives
+  useEffect(() => {
+    if (!ordersLoaded) return;
+
+    const getTransferDedupKey = (o: Order) =>
+      `${o.id}_${o.transferReportedAt || o.paidAt || o.checkedOutAt || o.transferAmount || o.totalAmount}`;
+    const getPosDedupKey = (o: Order) =>
+      `pos_${o.orderNumber}_${o.transferAmount ?? o.totalAmount}`;
+
+    if (!hasSeededTransferKeysRef.current) {
+      orders.forEach((o) => {
+        if (o.paymentMethod === 'โอนชำระ' && o.paymentStatus === 'paid') {
+          markTransferKeyAnnounced(getTransferDedupKey(o));
+          markTransferKeyAnnounced(getPosDedupKey(o));
+        }
+      });
+      hasSeededTransferKeysRef.current = true;
+      return;
+    }
+
+    orders.forEach((o) => {
+      if (o.isCancelled || o.status === 'ยกเลิก') return;
+      if (o.paymentMethod !== 'โอนชำระ' || o.paymentStatus !== 'paid') return;
+
+      const tKey = getTransferDedupKey(o);
+      const posKey = getPosDedupKey(o);
+      if (hasTransferKeyAnnounced(tKey) || hasTransferKeyAnnounced(posKey)) {
+        return;
+      }
+
+      if (currentView !== 'admin') {
+        // Pure customer device: don't announce or queue;
+        // If Admin is testing on Customer View, keep unannounced so it plays right when switching back to Admin
+        if (!isAdminLoggedIn) {
+          markTransferKeyAnnounced(tKey);
+          markTransferKeyAnnounced(posKey);
+        }
+        return;
+      }
+
+      const transferTs = o.transferReportedAt || o.paidAt || o.checkedOutAt || o.createdAt;
+      const ageMs = transferTs ? Date.now() - new Date(transferTs).getTime() : 0;
+      if (Number.isFinite(ageMs) && ageMs > 10 * 60 * 1000) {
+        markTransferKeyAnnounced(tKey);
+        markTransferKeyAnnounced(posKey);
+        return;
+      }
+
+      const amount = o.transferAmount ?? o.totalAmount;
+      markTransferKeyAnnounced(posKey);
+      audioAlert.playTransferPaymentReceivedAlert({
+        amount,
+        order: o,
+        dedupKey: tKey,
+      });
+      notify(
+        `💰 เงินเข้าแล้ว! ยอดโอน ฿${amount.toLocaleString()} (#${o.orderNumber})`,
+        'success'
+      );
+    });
+  }, [orders, ordersLoaded, currentView, isAdminLoggedIn]);
+
   // Global repeating audio alert loop & auto-popup modal for incoming orders
   useEffect(() => {
     // Only alert when in Admin view
@@ -317,56 +380,6 @@ export function App() {
 
     prevPendingCountRef.current = pendingIncomingOrders.length;
   }, [pendingIncomingOrders, currentView]);
-
-  // Global real-time transfer payment received voice announcement ("เงินเข้าแล้ว ยอดโอน X บาท")
-  useEffect(() => {
-    if (!ordersLoaded) return;
-
-    const getTransferDedupKey = (o: Order) =>
-      `${o.id}_${o.transferReportedAt || o.paidAt || o.checkedOutAt || o.transferAmount || o.totalAmount}`;
-    const getPosDedupKey = (o: Order) =>
-      `pos_${o.orderNumber}_${o.transferAmount ?? o.totalAmount}`;
-
-    if (!hasSeededTransferKeysRef.current) {
-      orders.forEach((o) => {
-        if (o.paymentMethod === 'โอนชำระ' && o.paymentStatus === 'paid') {
-          markTransferKeyAnnounced(getTransferDedupKey(o));
-          markTransferKeyAnnounced(getPosDedupKey(o));
-        }
-      });
-      hasSeededTransferKeysRef.current = true;
-      return;
-    }
-
-    orders.forEach((o) => {
-      if (o.isCancelled || o.status === 'ยกเลิก') return;
-      if (o.paymentMethod !== 'โอนชำระ' || o.paymentStatus !== 'paid') return;
-
-      const tKey = getTransferDedupKey(o);
-      const posKey = getPosDedupKey(o);
-      if (hasTransferKeyAnnounced(tKey) || hasTransferKeyAnnounced(posKey)) {
-        return;
-      }
-
-      if (currentView !== 'admin') {
-        markTransferKeyAnnounced(tKey);
-        markTransferKeyAnnounced(posKey);
-        return;
-      }
-
-      const amount = o.transferAmount ?? o.totalAmount;
-      markTransferKeyAnnounced(posKey);
-      audioAlert.playTransferPaymentReceivedAlert({
-        amount,
-        order: o,
-        dedupKey: tKey,
-      });
-      notify(
-        `💰 เงินเข้าแล้ว! ยอดโอน ฿${amount.toLocaleString()} (#${o.orderNumber})`,
-        'success'
-      );
-    });
-  }, [orders, ordersLoaded, currentView]);
 
   const handleToggleSound = () => {
     const next = !isSoundEnabled;
@@ -940,6 +953,7 @@ export function App() {
                 orders={orders}
                 menus={menus}
                 tables={tables}
+                settings={settings}
                 defaultPrepTimeMinutes={settings.defaultPrepTimeMinutes}
                 onNotify={notify}
               />
@@ -1030,6 +1044,7 @@ export function App() {
         pendingOrders={pendingIncomingOrders}
         menus={menus}
         defaultPrepTimeMinutes={settings.defaultPrepTimeMinutes}
+        promptPayNumber={settings.promptPayNumber}
         onAcceptOrder={handleAcceptOrder}
         onUpdateStatus={handleUpdateOrderStatus}
         onAcceptAllOrders={handleAcceptAllOrders}

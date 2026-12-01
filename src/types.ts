@@ -91,6 +91,10 @@ export interface Order {
   transferAmount?: number;
   transferReportedAt?: string;
   paidAt?: string;
+  paymentGateway?: 'omise_promptpay' | 'promptpay_qr' | 'slip_verify' | 'manual';
+  paymentChargeId?: string;
+  paymentRef?: string;
+  paymentQrPayload?: string;
 }
 
 export interface DailyExpenseItem {
@@ -140,6 +144,7 @@ export interface ShopSettings {
   bankName?: string; // ชื่อธนาคารสำหรับโอนเงิน
   bankAccountNumber?: string; // เลขที่บัญชีธนาคาร
   bankAccountName?: string; // ชื่อบัญชีธนาคาร
+  paymentGatewayMode?: 'auto' | 'omise_promptpay' | 'promptpay_qr';
 }
 
 export interface CustomerRecord {
