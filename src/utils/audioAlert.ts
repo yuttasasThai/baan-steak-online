@@ -260,6 +260,40 @@ export function getTableAvailableSpeechOnCheckout(order?: OrderSpeechTarget): st
   return null;
 }
 
+const announcedTransferKeys = new Set<string>();
+
+export function markTransferKeyAnnounced(key: string): void {
+  if (!key) return;
+  announcedTransferKeys.add(key);
+  if (announcedTransferKeys.size > 500) {
+    const first = announcedTransferKeys.values().next().value;
+    if (first) announcedTransferKeys.delete(first);
+  }
+}
+
+export function hasTransferKeyAnnounced(key: string): boolean {
+  return Boolean(key && announcedTransferKeys.has(key));
+}
+
+export function formatAmountForThaiSpeech(amount: number): string {
+  const num = Number(amount);
+  if (!Number.isFinite(num) || num <= 0) return '0';
+  if (Number.isInteger(num)) return String(num);
+  const rounded = Math.round(num * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/\.?0+$/, '');
+}
+
+export function formatTransferReceivedSpeech(params: {
+  amount: number;
+  order?: OrderSpeechTarget;
+}): string {
+  const amountText = formatAmountForThaiSpeech(params.amount);
+  const targetDesc = params.order ? formatOrderTargetDescription(params.order) : '';
+  return targetDesc
+    ? `เงินเข้าแล้ว ยอดโอน ${amountText} บาท จาก ${targetDesc}`
+    : `เงินเข้าแล้ว ยอดโอน ${amountText} บาท`;
+}
+
 class AudioAlertService {
   private isAudioEnabled = true;
   private audioCtx: AudioContext | null = null;
@@ -697,6 +731,38 @@ class AudioAlertService {
     setTimeout(() => {
       this.speakText(speechText, true);
     }, 180);
+  }
+
+  /**
+   * Play chime + voice announcement when bank/PromptPay transfer payment is received:
+   * "เงินเข้าแล้ว ยอดโอน X บาท ..."
+   */
+  public playTransferPaymentReceivedAlert(params: {
+    amount: number;
+    order?: OrderSpeechTarget;
+    dedupKey?: string;
+    bypassEnabledCheck?: boolean;
+  }): void {
+    if (params.dedupKey) {
+      if (hasTransferKeyAnnounced(params.dedupKey)) return;
+      markTransferKeyAnnounced(params.dedupKey);
+    }
+    if (!params.bypassEnabledCheck && !this.isAudioEnabled) return;
+
+    this.unlock();
+    this.playChime('order');
+
+    const speechText = formatTransferReceivedSpeech({
+      amount: params.amount,
+      order: params.order,
+    });
+    const formattedAmount = (Number(params.amount) || 0).toLocaleString();
+    const targetDesc = params.order ? formatOrderTargetDescription(params.order) : 'โอนชำระ';
+    this.sendBackgroundNotification(`💰 เงินเข้าแล้ว! ยอดโอน ฿${formattedAmount} (${targetDesc})`);
+
+    setTimeout(() => {
+      this.speakText(speechText, false);
+    }, 250);
   }
 
   /**
