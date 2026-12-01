@@ -7,6 +7,7 @@ import {
   EyeOff,
   Image as ImageIcon,
   Loader2,
+  Package,
   RefreshCw,
   Tag,
   Upload,
@@ -49,6 +50,10 @@ export const MenuFormModal: React.FC<MenuFormModalProps> = ({
   const [description, setDescription] = useState(initialData?.description || '');
   const [isAvailable, setIsAvailable] = useState(initialData ? initialData.isAvailable : true);
   const [isPublished, setIsPublished] = useState(initialData ? initialData.isPublished : true);
+  const [trackStock, setTrackStock] = useState(Boolean(initialData?.trackStock));
+  const [stockCount, setStockCount] = useState(
+    initialData && typeof initialData.stockCount === 'number' ? String(Math.max(0, initialData.stockCount)) : '10'
+  );
   const [orderIndex, setOrderIndex] = useState(
     initialData ? String(Math.max(0, Number(initialData.orderIndex) || 0)) : '0'
   );
@@ -88,6 +93,12 @@ export const MenuFormModal: React.FC<MenuFormModalProps> = ({
       setDescription(initialData?.description || '');
       setIsAvailable(initialData ? initialData.isAvailable : true);
       setIsPublished(initialData ? initialData.isPublished : true);
+      setTrackStock(Boolean(initialData?.trackStock));
+      setStockCount(
+        initialData && typeof initialData.stockCount === 'number'
+          ? String(Math.max(0, initialData.stockCount))
+          : '10'
+      );
       setOrderIndex(initialData ? String(Math.max(0, Number(initialData.orderIndex) || 0)) : '0');
       setSelectedFile(null);
       setPreviewUrl(null);
@@ -166,6 +177,8 @@ export const MenuFormModal: React.FC<MenuFormModalProps> = ({
       setSubmitStatus('กำลังบันทึกข้อมูลลง Firestore...');
       const numCost = Math.max(0, Number(cost) || 0);
       const parsedPrep = prepTimeMinutes.trim() ? Math.round(Number(prepTimeMinutes)) : 0;
+      const parsedStock = Math.max(0, Math.floor(Number(stockCount) || 0));
+      const finalIsAvailable = trackStock && parsedStock <= 0 ? false : isAvailable;
       await onSubmit({
         name: name.trim().slice(0, 120),
         price: numPrice,
@@ -174,8 +187,10 @@ export const MenuFormModal: React.FC<MenuFormModalProps> = ({
         category: (category.trim() || 'สเต็ก').slice(0, 60),
         imageUrl: finalImageUrl,
         description: description.trim().slice(0, 800),
-        isAvailable,
+        isAvailable: finalIsAvailable,
         isPublished,
+        trackStock,
+        ...(trackStock ? { stockCount: parsedStock } : {}),
         orderIndex: Math.max(0, Number(orderIndex) || 0),
       });
 
@@ -455,6 +470,81 @@ export const MenuFormModal: React.FC<MenuFormModalProps> = ({
               />
             </div>
 
+            {/* Stock Management & Auto-Close */}
+            <div className="p-3.5 bg-amber-50/70 border border-amber-200 rounded-2xl space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-bold text-amber-950">
+                  <Package className="w-4 h-4 text-amber-600" />
+                  <span>ระบบสต๊อกสินค้าและตัดสต๊อกอัตโนมัติ</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !trackStock;
+                    setTrackStock(next);
+                    if (next) {
+                      const num = Math.max(0, Math.floor(Number(stockCount) || 0));
+                      if (num === 0) setIsAvailable(false);
+                    }
+                  }}
+                  className={`px-3 py-1 rounded-full font-bold text-[11px] border transition cursor-pointer ${
+                    trackStock
+                      ? 'bg-amber-600 text-white border-amber-700'
+                      : 'bg-white text-stone-600 border-stone-300'
+                  }`}
+                >
+                  {trackStock ? '✓ เปิดตัดสต๊อกอัตโนมัติ' : 'ไม่จำกัดสต๊อก'}
+                </button>
+              </div>
+
+              {trackStock ? (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <label className="font-bold text-stone-700 shrink-0">จำนวนคงเหลือ (ที่):</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={stockCount}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setStockCount(raw);
+                        const qty = Math.max(0, Math.floor(Number(raw) || 0));
+                        if (qty <= 0) {
+                          setIsAvailable(false);
+                        } else if (!isAvailable) {
+                          setIsAvailable(true);
+                        }
+                      }}
+                      className="w-28 px-3 py-1.5 bg-white border border-amber-300 rounded-xl font-black text-amber-950 focus:outline-none focus:border-amber-500 tabular-nums"
+                    />
+                    <div className="flex items-center gap-1">
+                      {[5, 10, 20, 30].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => {
+                            setStockCount(String(preset));
+                            setIsAvailable(true);
+                          }}
+                          className="px-2 py-1 bg-white hover:bg-amber-100 border border-amber-200 rounded-lg text-[10px] font-bold text-amber-900 cursor-pointer"
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-amber-900 leading-relaxed">
+                    เมื่อลูกค้าหรือแอดมินสั่งเมนูนี้ ระบบจะตัดสต๊อกให้อัตโนมัติ และหากเหลือ <strong>0 ที่</strong> ระบบจะ<strong>ปิดสถานะเมนูนี้เป็นสินค้าหมดอัตโนมัติ</strong>
+                  </p>
+                </div>
+              ) : (
+                <p className="text-[11px] text-stone-600">
+                  เปิดใช้งานหากต้องการจำกัดจำนวนจานต่อวัน และให้ระบบปิดเมนูอัตโนมัติทันทีเมื่อสต๊อกหมด
+                </p>
+              )}
+            </div>
+
             {/* Switches: Availability & Published */}
             <div className="space-y-2 pt-2 border-t border-stone-100">
               {/* เปิด/ปิดการขาย */}
@@ -462,21 +552,26 @@ export const MenuFormModal: React.FC<MenuFormModalProps> = ({
                 <div>
                   <div className="font-bold text-stone-800">เปิด/ปิดการขาย</div>
                   <div className="text-[11px] text-stone-500">
-                    {isAvailable
+                    {trackStock && Math.max(0, Math.floor(Number(stockCount) || 0)) <= 0
+                      ? 'สต๊อกคงเหลือ 0 ที่ — กรุณาเพิ่มจำนวนสต๊อกด้านบนเพื่อเปิดขาย'
+                      : isAvailable
                       ? 'พร้อมขาย ลูกค้าสามารถสั่งได้'
                       : 'สินค้าหมด หน้าเว็บลูกค้าจะขึ้น "สินค้าหมด" และกดสั่งไม่ได้'}
                   </div>
                 </div>
                 <button
                   type="button"
+                  disabled={trackStock && Math.max(0, Math.floor(Number(stockCount) || 0)) <= 0}
                   onClick={() => setIsAvailable(!isAvailable)}
-                  className={`px-3 py-1 rounded-full font-bold text-xs ${
-                    isAvailable
+                  className={`px-3 py-1 rounded-full font-bold text-xs disabled:opacity-50 ${
+                    isAvailable && !(trackStock && Math.max(0, Math.floor(Number(stockCount) || 0)) <= 0)
                       ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                       : 'bg-rose-100 text-rose-800 border border-rose-300'
                   }`}
                 >
-                  {isAvailable ? '🟢 พร้อมขาย' : '🔴 สินค้าหมด'}
+                  {isAvailable && !(trackStock && Math.max(0, Math.floor(Number(stockCount) || 0)) <= 0)
+                    ? '🟢 พร้อมขาย'
+                    : '🔴 สินค้าหมด'}
                 </button>
               </div>
 

@@ -2,12 +2,16 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  Banknote,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
   Compass,
+  Copy,
+  CreditCard,
   ExternalLink,
   Flame,
   Gift,
@@ -17,21 +21,25 @@ import {
   MessageCircle,
   Minus,
   Navigation,
+  Package,
   PhoneCall,
   Plus,
   RefreshCw,
   ShoppingBag,
+  Smartphone,
   Sparkles,
   Store,
   Truck,
   Utensils,
+  Volume2,
   X,
   ZoomIn,
 } from 'lucide-react';
-import { CartItem, CategoryItem, DiningType, MenuItem, Order, RestaurantTable, ShopSettings } from '../types';
+import { CartItem, CategoryItem, DiningType, MenuItem, Order, PaymentMethod, RestaurantTable, ShopSettings } from '../types';
 import {
   calculateDeliveryFeeByDistance,
   calculateDistanceKm,
+  confirmOrderTransferPayment,
   createOrder,
   getCustomerRewardsByPhone,
   isDrinkCategory,
@@ -51,6 +59,7 @@ import {
   isOrderItemCancelled,
   resolveMenuPrepTimeMinutes,
 } from '../utils/orderPrepUtils';
+import { getMenuStockStatus } from '../utils/stockUtils';
 
 interface CustomerWebsiteProps {
   menus: MenuItem[];
@@ -102,6 +111,12 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
   const [trackingSearchQuery, setTrackingSearchQuery] = useState('');
   const [showManualTracker, setShowManualTracker] = useState(false);
   const [appendOrderTarget, setAppendOrderTarget] = useState<Order | null>(null);
+
+  // Payment method & transfer reporting states
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('เงินสด');
+  const [customerMarkedPaid, setCustomerMarkedPaid] = useState(false);
+  const [reportingTransferOrderId, setReportingTransferOrderId] = useState<string | null>(null);
+  const [copiedPayText, setCopiedPayText] = useState(false);
 
   // Menu image zoom lightbox state
   const [zoomedMenuItem, setZoomedMenuItem] = useState<MenuItem | null>(null);
@@ -290,29 +305,45 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
     }
   }, []);
 
-  // Real-time synchronization of items in cart with Firestore menus
+  // Real-time synchronization of items in cart with Firestore menus & live stock caps
   React.useEffect(() => {
     if (cart.length === 0 || menus.length === 0) return;
     setCart((prevCart) => {
       let hasChanged = false;
-      const updated = prevCart.map((cartItem) => {
+      const nextCart: CartItem[] = [];
+      for (const cartItem of prevCart) {
         const latestMenu = menus.find((m) => m.id === cartItem.menuItem.id);
-        if (latestMenu) {
-          if (
-            latestMenu.price !== cartItem.menuItem.price ||
-            latestMenu.name !== cartItem.menuItem.name ||
-            latestMenu.isAvailable !== cartItem.menuItem.isAvailable
-          ) {
-            hasChanged = true;
-            return {
-              ...cartItem,
-              menuItem: latestMenu,
-            };
-          }
+        if (!latestMenu) {
+          nextCart.push(cartItem);
+          continue;
         }
-        return cartItem;
-      });
-      return hasChanged ? updated : prevCart;
+        const stock = getMenuStockStatus(latestMenu);
+        if (stock.isOutOfStock) {
+          hasChanged = true;
+          continue;
+        }
+        let nextQty = cartItem.quantity;
+        if (stock.maxOrderableQty !== null && nextQty > stock.maxOrderableQty) {
+          nextQty = stock.maxOrderableQty;
+          hasChanged = true;
+        }
+        if (
+          latestMenu.price !== cartItem.menuItem.price ||
+          latestMenu.name !== cartItem.menuItem.name ||
+          latestMenu.isAvailable !== cartItem.menuItem.isAvailable ||
+          latestMenu.trackStock !== cartItem.menuItem.trackStock ||
+          latestMenu.stockCount !== cartItem.menuItem.stockCount ||
+          nextQty !== cartItem.quantity
+        ) {
+          hasChanged = true;
+        }
+        nextCart.push({
+          ...cartItem,
+          menuItem: latestMenu,
+          quantity: nextQty,
+        });
+      }
+      return hasChanged ? nextCart : prevCart;
     });
   }, [menus]);
 
@@ -531,15 +562,22 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
       : foodSubtotal;
   const cartItemCount = cart.reduce((sum, i) => sum + i.quantity, 0);
 
-  // Add / reduce item in cart
+  // Add / reduce item in cart (with tracked stock validation)
   const handleAddToCart = (item: MenuItem) => {
     if (settings?.isOpen === false) {
       onNotify('ขณะนี้ร้านปิด ยังไม่สามารถสั่งอาหารได้', 'error');
       return;
     }
 
-    if (!item.isAvailable) {
+    const stock = getMenuStockStatus(item);
+    if (stock.isOutOfStock) {
       onNotify('เมนูนี้สินค้าหมด ไม่สามารถสั่งได้', 'error');
+      return;
+    }
+
+    const existing = cart.find((c) => c.menuItem.id === item.id);
+    if (stock.maxOrderableQty !== null && (existing?.quantity || 0) >= stock.maxOrderableQty) {
+      onNotify(`ขออภัย "${item.name}" คงเหลือในสต๊อกเพียง ${stock.maxOrderableQty} ที่`, 'error');
       return;
     }
 
@@ -547,7 +585,7 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
       const idx = prev.findIndex((c) => c.menuItem.id === item.id);
       if (idx >= 0) {
         const next = [...prev];
-        next[idx].quantity += 1;
+        next[idx] = { ...next[idx], quantity: next[idx].quantity + 1 };
         return next;
       }
       return [...prev, { menuItem: item, quantity: 1 }];
@@ -556,6 +594,25 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
   };
 
   const handleUpdateQuantity = (itemId: string, delta: number) => {
+    const existing = cart.find((c) => c.menuItem.id === itemId);
+    if (!existing) return;
+
+    if (delta > 0) {
+      const latestMenu = menus.find((m) => m.id === itemId) || existing.menuItem;
+      const stock = getMenuStockStatus(latestMenu);
+      if (stock.isOutOfStock) {
+        onNotify(`"${latestMenu.name}" สินค้าหมดแล้ว`, 'error');
+        return;
+      }
+      if (stock.maxOrderableQty !== null && existing.quantity + delta > stock.maxOrderableQty) {
+        onNotify(
+          `ขออภัย "${latestMenu.name}" คงเหลือในสต๊อกเพียง ${stock.maxOrderableQty} ที่`,
+          'error'
+        );
+        return;
+      }
+    }
+
     setCart((prev) =>
       prev
         .map((c) => {
@@ -567,6 +624,37 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
         })
         .filter(Boolean) as CartItem[]
     );
+  };
+
+  const handleCopyTransferAccount = async (textToCopy: string) => {
+    if (!textToCopy.trim()) return;
+    try {
+      await navigator.clipboard.writeText(textToCopy.trim());
+      setCopiedPayText(true);
+      setTimeout(() => setCopiedPayText(false), 2500);
+      onNotify(`📋 คัดลอกเลขบัญชี/พร้อมเพย์ "${textToCopy.trim()}" แล้ว`, 'success');
+    } catch {
+      onNotify('ไม่สามารถคัดลอกได้ กรุณาจดเลขบัญชีจากหน้าจอ', 'info');
+    }
+  };
+
+  const handleReportTransferFromTracker = async (order: Order) => {
+    if (reportingTransferOrderId) return;
+    setReportingTransferOrderId(order.id);
+    try {
+      const res = await confirmOrderTransferPayment(order, order.totalAmount, 'customer');
+      onNotify(
+        `✅ แจ้งโอนชำระยอด ฿${res.transferAmount.toLocaleString()} ให้ร้านทราบเรียบร้อยแล้ว`,
+        'success'
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error && err.message ? err.message : 'ไม่สามารถแจ้งโอนเงินได้ กรุณาลองใหม่',
+        'error'
+      );
+    } finally {
+      setReportingTransferOrderId(null);
+    }
   };
 
   // GPS Pinning for Customer Home Delivery
@@ -714,6 +802,7 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
         settings?.defaultPrepTimeMinutes
       );
 
+      const isPaidTransfer = paymentMethod === 'โอนชำระ' && customerMarkedPaid;
       const orderNum = await createOrder({
         customerName: effectiveName,
         customerPhone: (isTableOrder || isTakeawayOrder) ? (customerPhone.trim() || '-') : customerPhone.trim(),
@@ -729,6 +818,9 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
         deliveryFee: effectiveDeliveryFee,
         totalAmount: effectiveTotalAmount,
         earnedRewardsNotice: customerRewardsNotice,
+        paymentMethod,
+        paymentStatus: isPaidTransfer ? 'paid' : 'unpaid',
+        ...(isPaidTransfer ? { transferAmount: effectiveTotalAmount } : {}),
       });
 
       setCompletedOrderRewards([...customerRewardsNotice]);
@@ -751,15 +843,26 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
       }
       setCart([]);
       setIsCartOpen(false);
-      // Clear customer name, phone, and address so names won't be repeated
+      // Clear customer name, phone, address, and payment selection so inputs won't repeat
       setCustomerName('');
       setCustomerPhone('');
       setAddress('');
       setGpsLocation(null);
       setIsOutOfZoneProceed(null);
-      onNotify('สั่งอาหารสำเร็จเรียบร้อย', 'success');
+      setPaymentMethod('เงินสด');
+      setCustomerMarkedPaid(false);
+      onNotify(
+        isPaidTransfer
+          ? 'สั่งอาหารสำเร็จ พร้อมแจ้งยอดโอนชำระให้ร้านเรียบร้อย'
+          : 'สั่งอาหารสำเร็จเรียบร้อย',
+        'success'
+      );
     } catch (err) {
-      onNotify('เกิดข้อผิดพลาดในการสั่งอาหาร กรุณาลองใหม่อีกครั้ง', 'error');
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'เกิดข้อผิดพลาดในการสั่งอาหาร กรุณาลองใหม่อีกครั้ง';
+      onNotify(msg, 'error');
     } finally {
       setIsSubmittingOrder(false);
     }
@@ -1102,6 +1205,69 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                     )}
                   </div>
 
+                  {/* สถานะการชำระเงิน & ปุ่มแจ้งโอนชำระ */}
+                  {ord.paymentMethod === 'โอนชำระ' && ord.paymentStatus === 'paid' ? (
+                    <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-black flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>
+                          แจ้งโอนชำระ ฿{(ord.transferAmount ?? ord.totalAmount).toLocaleString()} แล้ว
+                        </span>
+                      </span>
+                      <span className="text-[10px] font-bold text-emerald-700">ร้านรับทราบยอดโอนแล้ว</span>
+                    </div>
+                  ) : (
+                    currentStatus !== 'ยกเลิก' &&
+                    !ord.isCancelled &&
+                    ord.paymentStatus !== 'paid' && (
+                      <div className="p-2.5 rounded-xl bg-white border border-stone-200 space-y-2">
+                        {(settings?.promptPayNumber || settings?.bankAccountNumber) && (
+                          <div className="text-[11px] text-stone-700 bg-stone-50 p-2 rounded-lg border border-stone-200 flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="space-y-0.5">
+                              {settings?.promptPayNumber && (
+                                <div>
+                                  พร้อมเพย์: <strong className="text-stone-900">{settings.promptPayNumber}</strong>
+                                </div>
+                              )}
+                              {settings?.bankAccountNumber && (
+                                <div>
+                                  {settings?.bankName ? `${settings.bankName}: ` : 'เลขบัญชี: '}
+                                  <strong className="text-stone-900">{settings.bankAccountNumber}</strong>
+                                  {settings?.bankAccountName ? ` (${settings.bankAccountName})` : ''}
+                                </div>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyTransferAccount(
+                                  settings?.promptPayNumber || settings?.bankAccountNumber || ''
+                                )
+                              }
+                              className="px-2 py-1 rounded-lg bg-white border border-stone-300 hover:bg-stone-100 text-stone-800 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              {copiedPayText ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                              <span>{copiedPayText ? 'คัดลอกแล้ว' : 'คัดลอก'}</span>
+                            </button>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleReportTransferFromTracker(ord)}
+                          disabled={reportingTransferOrderId === ord.id}
+                          className="w-full py-2 px-3 bg-emerald-600 hover:bg-emerald-700 active:scale-98 disabled:opacity-60 text-white font-black text-xs rounded-xl shadow-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                        >
+                          {reportingTransferOrderId === ord.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Smartphone className="w-3.5 h-3.5" />
+                          )}
+                          <span>📲 แจ้งโอนชำระแล้ว (฿{ord.totalAmount.toLocaleString()})</span>
+                        </button>
+                      </div>
+                    )
+                  )}
+
                   {/* แจ้งเตือนกรณีมีรายการอาหารถูกยกเลิกเพราะของหมดกระทันหัน */}
                   {cancelledItems.length > 0 && (
                     <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-[11px] font-bold leading-relaxed flex items-start gap-2">
@@ -1385,6 +1551,14 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                       <h3 className="font-bold text-xs sm:text-sm text-stone-900 truncate leading-tight">
                         {item.name}
                       </h3>
+                      {(() => {
+                        const recStock = getMenuStockStatus(item);
+                        return recStock.isTracked && !recStock.isOutOfStock ? (
+                          <span className="inline-block mt-0.5 text-[10px] font-black text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded-md">
+                            เหลือ {recStock.stockCount} ที่
+                          </span>
+                        ) : null;
+                      })()}
                     </div>
 
                     <div className="flex items-center justify-between gap-1.5 pt-1">
@@ -1392,42 +1566,55 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                         {item.price} <span className="text-[10px] font-normal text-stone-500">บ.</span>
                       </span>
 
-                      {!item.isAvailable ? (
-                        <span className="px-2 py-1 rounded-lg bg-stone-100 text-stone-500 border border-stone-200 text-[10px] font-bold">
-                          สินค้าหมด
-                        </span>
-                      ) : cartItem ? (
-                        <div className="flex items-center gap-1 bg-red-50 border border-red-200 rounded-lg p-0.5">
+                      {(() => {
+                        const recStock = getMenuStockStatus(item);
+                        const atRecCap =
+                          recStock.maxOrderableQty !== null &&
+                          (cartItem?.quantity || 0) >= recStock.maxOrderableQty;
+                        if (recStock.isOutOfStock) {
+                          return (
+                            <span className="px-2 py-1 rounded-lg bg-stone-100 text-stone-500 border border-stone-200 text-[10px] font-bold">
+                              สินค้าหมด
+                            </span>
+                          );
+                        }
+                        if (cartItem) {
+                          return (
+                            <div className="flex items-center gap-1 bg-red-50 border border-red-200 rounded-lg p-0.5">
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateQuantity(item.id, -1)}
+                                className="w-5 h-5 flex items-center justify-center bg-white text-red-600 rounded shadow-2xs active:scale-90 cursor-pointer"
+                                aria-label={`ลด ${item.name}`}
+                              >
+                                <Minus className="w-2.5 h-2.5" />
+                              </button>
+                              <span className="w-4 text-center text-[11px] font-black text-red-700 tabular-nums">
+                                {cartItem.quantity}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateQuantity(item.id, 1)}
+                                disabled={atRecCap}
+                                className="w-5 h-5 flex items-center justify-center bg-red-600 text-white rounded shadow-2xs active:scale-90 cursor-pointer disabled:bg-stone-300 disabled:cursor-not-allowed"
+                                aria-label={`เพิ่ม ${item.name}`}
+                              >
+                                <Plus className="w-2.5 h-2.5" />
+                              </button>
+                            </div>
+                          );
+                        }
+                        return (
                           <button
                             type="button"
-                            onClick={() => handleUpdateQuantity(item.id, -1)}
-                            className="w-5 h-5 flex items-center justify-center bg-white text-red-600 rounded shadow-2xs active:scale-90 cursor-pointer"
-                            aria-label={`ลด ${item.name}`}
+                            onClick={() => handleAddToCart(item)}
+                            className="inline-flex items-center gap-0.5 px-2.5 py-1 bg-red-600 hover:bg-red-700 active:scale-95 text-white font-bold text-[11px] rounded-lg shadow-2xs transition cursor-pointer"
                           >
-                            <Minus className="w-2.5 h-2.5" />
+                            <Plus className="w-3 h-3 stroke-[3]" />
+                            <span>เพิ่ม</span>
                           </button>
-                          <span className="w-4 text-center text-[11px] font-black text-red-700 tabular-nums">
-                            {cartItem.quantity}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleUpdateQuantity(item.id, 1)}
-                            className="w-5 h-5 flex items-center justify-center bg-red-600 text-white rounded shadow-2xs active:scale-90 cursor-pointer"
-                            aria-label={`เพิ่ม ${item.name}`}
-                          >
-                            <Plus className="w-2.5 h-2.5" />
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleAddToCart(item)}
-                          className="inline-flex items-center gap-0.5 px-2.5 py-1 bg-red-600 hover:bg-red-700 active:scale-95 text-white font-bold text-[11px] rounded-lg shadow-2xs transition cursor-pointer"
-                        >
-                          <Plus className="w-3 h-3 stroke-[3]" />
-                          <span>เพิ่ม</span>
-                        </button>
-                      )}
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
@@ -1525,7 +1712,11 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
         ) : (
           filteredMenus.map((item, idx) => {
             const cartItem = cart.find((c) => c.menuItem.id === item.id);
-            const isSoldOut = !item.isAvailable;
+            const stock = getMenuStockStatus(item);
+            const isSoldOut = stock.isOutOfStock;
+            const atStockCap =
+              stock.maxOrderableQty !== null &&
+              (cartItem?.quantity || 0) >= stock.maxOrderableQty;
             const prevItem = idx > 0 ? filteredMenus[idx - 1] : null;
             const showDrinkDivider =
               selectedCategory === 'ทั้งหมด' &&
@@ -1616,8 +1807,14 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                       )}
                     </div>
 
-                    {/* Status Badge & Prep Time */}
-                    <div className="flex items-center gap-1 shrink-0">
+                    {/* Status Badge, Remaining Stock & Prep Time */}
+                    <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
+                      {!isSoldOut && stock.isTracked && (
+                        <span className="text-[10px] px-1.5 py-0.5 bg-amber-50 text-amber-800 font-black border border-amber-200 rounded-md inline-flex items-center gap-0.5">
+                          <Package className="w-2.5 h-2.5 text-amber-600" />
+                          <span>เหลือ {stock.stockCount} ที่</span>
+                        </span>
+                      )}
                       {!isSoldOut && (
                         <span className="text-[10px] px-1.5 py-0.5 bg-stone-100 text-stone-600 font-bold border border-stone-200 rounded-md inline-flex items-center gap-0.5">
                           <Clock className="w-2.5 h-2.5 text-stone-500" />
@@ -1659,7 +1856,8 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                         </span>
                         <button
                           onClick={() => handleUpdateQuantity(item.id, 1)}
-                          className="w-7 h-7 flex items-center justify-center bg-red-600 text-white rounded-lg shadow-xs hover:bg-red-700 active:scale-90 font-bold"
+                          disabled={atStockCap}
+                          className="w-7 h-7 flex items-center justify-center bg-red-600 text-white rounded-lg shadow-xs hover:bg-red-700 active:scale-90 font-bold disabled:bg-stone-300 disabled:cursor-not-allowed"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
@@ -1707,41 +1905,54 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                 <div className="text-xs font-bold text-stone-600 uppercase tracking-wider mb-1">
                   อาหารที่เลือก ({cartItemCount} ชิ้น)
                 </div>
-                {cart.map((c) => (
-                  <div
-                    key={c.menuItem.id}
-                    className="flex items-center justify-between py-1.5 border-b border-stone-200/60 last:border-0 text-sm"
-                  >
-                    <div className="flex-1 min-w-0 pr-2">
-                      <div className="font-bold text-stone-800 truncate">{c.menuItem.name}</div>
-                      <div className="text-xs text-stone-500">
-                        {c.menuItem.price} บ. × {c.quantity}
+                {cart.map((c) => {
+                  const cartStock = getMenuStockStatus(c.menuItem);
+                  const atCartCap =
+                    cartStock.maxOrderableQty !== null && c.quantity >= cartStock.maxOrderableQty;
+                  return (
+                    <div
+                      key={c.menuItem.id}
+                      className="flex items-center justify-between py-1.5 border-b border-stone-200/60 last:border-0 text-sm"
+                    >
+                      <div className="flex-1 min-w-0 pr-2">
+                        <div className="font-bold text-stone-800 truncate">{c.menuItem.name}</div>
+                        <div className="text-xs text-stone-500 flex items-center gap-2">
+                          <span>
+                            {c.menuItem.price} บ. × {c.quantity}
+                          </span>
+                          {cartStock.isTracked && (
+                            <span className="text-[10px] font-bold text-amber-700">
+                              (เหลือ {cartStock.stockCount} ที่)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1 bg-white border border-stone-200 rounded-lg p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateQuantity(c.menuItem.id, -1)}
+                            className="w-6 h-6 flex items-center justify-center text-stone-600 hover:text-red-600"
+                          >
+                            <Minus className="w-3 h-3" />
+                          </button>
+                          <span className="w-5 text-center text-xs font-bold">{c.quantity}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateQuantity(c.menuItem.id, 1)}
+                            disabled={atCartCap}
+                            className="w-6 h-6 flex items-center justify-center text-stone-600 hover:text-red-600 disabled:text-stone-300 disabled:cursor-not-allowed"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                        </div>
+                        <div className="font-bold text-stone-800 w-14 text-right">
+                          {c.menuItem.price * c.quantity} บ.
+                        </div>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <div className="flex items-center gap-1 bg-white border border-stone-200 rounded-lg p-0.5">
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateQuantity(c.menuItem.id, -1)}
-                          className="w-6 h-6 flex items-center justify-center text-stone-600 hover:text-red-600"
-                        >
-                          <Minus className="w-3 h-3" />
-                        </button>
-                        <span className="w-5 text-center text-xs font-bold">{c.quantity}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateQuantity(c.menuItem.id, 1)}
-                          className="w-6 h-6 flex items-center justify-center text-stone-600 hover:text-red-600"
-                        >
-                          <Plus className="w-3 h-3" />
-                        </button>
-                      </div>
-                      <div className="font-bold text-stone-800 w-14 text-right">
-                        {c.menuItem.price * c.quantity} บ.
-                      </div>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               {/* Customer Details: Nickname, Phone, Table / Address */}
@@ -2264,6 +2475,97 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                 </div>
               </div>
 
+              {/* Payment Method Selector (เงินสด vs โอนชำระเงิน + แจ้งโอนทันที) */}
+              <div className="bg-stone-50 p-3.5 rounded-2xl border border-stone-200 space-y-2.5">
+                <label className="block text-xs font-bold text-stone-800">
+                  เลือกวิธีชำระเงิน
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaymentMethod('เงินสด');
+                      setCustomerMarkedPaid(false);
+                    }}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      paymentMethod === 'เงินสด'
+                        ? 'bg-stone-900 text-white border-stone-900 shadow-xs'
+                        : 'bg-white text-stone-700 border-stone-200 hover:bg-stone-100'
+                    }`}
+                  >
+                    <Banknote className="w-4 h-4" />
+                    <span>💵 เงินสด / จ่ายปลายทาง</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('โอนชำระ')}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      paymentMethod === 'โอนชำระ'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-white text-stone-700 border-stone-200 hover:bg-emerald-50'
+                    }`}
+                  >
+                    <Smartphone className="w-4 h-4" />
+                    <span>📲 โอนชำระเงิน</span>
+                  </button>
+                </div>
+
+                {paymentMethod === 'โอนชำระ' && (
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl space-y-2 text-xs text-emerald-950">
+                    {(settings?.promptPayNumber || settings?.bankAccountNumber) ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-2.5 rounded-lg border border-emerald-200">
+                        <div className="space-y-0.5 text-[11px]">
+                          {settings?.promptPayNumber && (
+                            <div>
+                              พร้อมเพย์: <strong className="text-emerald-900">{settings.promptPayNumber}</strong>
+                            </div>
+                          )}
+                          {settings?.bankAccountNumber && (
+                            <div>
+                              {settings?.bankName ? `${settings.bankName}: ` : 'เลขบัญชี: '}
+                              <strong className="text-emerald-900">{settings.bankAccountNumber}</strong>
+                              {settings?.bankAccountName ? ` (${settings.bankAccountName})` : ''}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopyTransferAccount(
+                              settings?.promptPayNumber || settings?.bankAccountNumber || ''
+                            )
+                          }
+                          className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          {copiedPayText ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                          <span>{copiedPayText ? 'คัดลอกแล้ว' : 'คัดลอกเลขบัญชี'}</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-emerald-800 font-medium">
+                        สามารถสแกนหรือโอนชำระตามช่องทางหน้าร้าน แล้วติ๊กแจ้งยืนยันด้านล่างได้เลยครับ
+                      </p>
+                    )}
+
+                    <label className="flex items-start gap-2 cursor-pointer select-none pt-0.5">
+                      <input
+                        type="checkbox"
+                        checked={customerMarkedPaid}
+                        onChange={(e) => setCustomerMarkedPaid(e.target.checked)}
+                        className="mt-0.5 w-4 h-4 rounded accent-emerald-600 cursor-pointer"
+                      />
+                      <span className="font-bold text-emerald-950 leading-snug">
+                        ✅ โอนเงินยอด{' '}
+                        <strong className="text-emerald-700">
+                          ฿{(diningType === 'ส่งอาหารที่บ้าน' ? totalAmount : foodSubtotal).toLocaleString()}
+                        </strong>{' '}
+                        เรียบร้อยแล้ว (ส่งเสียงแจ้งร้านทันที)
+                      </span>
+                    </label>
+                  </div>
+                )}
+              </div>
+
               {/* Order Submit Button */}
               <div className="pt-2">
                 {settings?.isOpen === false ? (
@@ -2476,7 +2778,11 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
       {zoomedMenuItem && (() => {
         const liveMenu = menus.find((m) => m.id === zoomedMenuItem.id) || zoomedMenuItem;
         const zoomedCartItem = cart.find((c) => c.menuItem.id === liveMenu.id);
-        const isZoomedSoldOut = !liveMenu.isAvailable;
+        const zoomedStock = getMenuStockStatus(liveMenu);
+        const isZoomedSoldOut = zoomedStock.isOutOfStock;
+        const atZoomedCap =
+          zoomedStock.maxOrderableQty !== null &&
+          (zoomedCartItem?.quantity || 0) >= zoomedStock.maxOrderableQty;
 
         return (
           <div
@@ -2539,11 +2845,19 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                     <h3 className="font-black text-base sm:text-lg text-stone-900 leading-snug break-words">
                       {liveMenu.name}
                     </h3>
-                    <div className="inline-flex items-center gap-1 text-[11px] font-bold text-stone-600 bg-stone-100 px-2 py-0.5 rounded-md mt-1">
-                      <Clock className="w-3 h-3 text-red-600" />
-                      <span>
-                        เวลาเตรียมอาหารโดยประมาณ ~{resolveMenuPrepTimeMinutes(liveMenu, settings?.defaultPrepTimeMinutes)} นาที
-                      </span>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                      <div className="inline-flex items-center gap-1 text-[11px] font-bold text-stone-600 bg-stone-100 px-2 py-0.5 rounded-md">
+                        <Clock className="w-3 h-3 text-red-600" />
+                        <span>
+                          เวลาเตรียมอาหารโดยประมาณ ~{resolveMenuPrepTimeMinutes(liveMenu, settings?.defaultPrepTimeMinutes)} นาที
+                        </span>
+                      </div>
+                      {zoomedStock.isTracked && !isZoomedSoldOut && (
+                        <div className="inline-flex items-center gap-1 text-[11px] font-black text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
+                          <Package className="w-3 h-3 text-amber-600" />
+                          <span>คงเหลือในสต๊อก {zoomedStock.stockCount} ที่</span>
+                        </div>
+                      )}
                     </div>
                     {liveMenu.description && (
                       <p className="text-xs text-stone-500 mt-1 leading-relaxed">
@@ -2587,7 +2901,8 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                       <button
                         type="button"
                         onClick={() => handleUpdateQuantity(liveMenu.id, 1)}
-                        className="w-8 h-8 flex items-center justify-center bg-red-600 text-white rounded-lg shadow-xs hover:bg-red-700 active:scale-90 font-bold cursor-pointer"
+                        disabled={atZoomedCap}
+                        className="w-8 h-8 flex items-center justify-center bg-red-600 text-white rounded-lg shadow-xs hover:bg-red-700 active:scale-90 font-bold cursor-pointer disabled:bg-stone-300 disabled:cursor-not-allowed"
                         aria-label={`เพิ่ม ${liveMenu.name}`}
                       >
                         <Plus className="w-4 h-4" />

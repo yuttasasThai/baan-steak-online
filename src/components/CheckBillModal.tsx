@@ -10,15 +10,17 @@ import {
   Printer,
   RotateCcw,
   Search,
+  Smartphone,
   Trash2,
   Wallet,
   X,
 } from 'lucide-react';
-import { MenuItem, Order, OrderItem } from '../types';
+import { MenuItem, Order, OrderItem, PaymentMethod } from '../types';
 import { finalizeOrderCheckout, normalizeMenuImageUrl } from '../services/menuService';
 import { audioAlert } from '../utils/audioAlert';
 import { renderDeliveryTypeBadge } from './AdminOrdersManager';
 import { isOrderItemCancelled, resolveMenuPrepTimeMinutes } from '../utils/orderPrepUtils';
+import { getMenuStockStatus } from '../utils/stockUtils';
 
 interface CheckBillModalProps {
   isOpen: boolean;
@@ -43,6 +45,9 @@ export const CheckBillModal: React.FC<CheckBillModalProps> = ({
   const [deliveryFee, setDeliveryFee] = useState<number>(0);
   const [manualTotalStr, setManualTotalStr] = useState<string>('0');
   const [isTotalManuallyEdited, setIsTotalManuallyEdited] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('เงินสด');
+  const [transferAmountStr, setTransferAmountStr] = useState<string>('0');
+  const [isTransferAmountEdited, setIsTransferAmountEdited] = useState(false);
   const [markAllServed, setMarkAllServed] = useState(true);
 
   // Quick Add Menu Drawer inside Check-Bill
@@ -72,6 +77,15 @@ export const CheckBillModal: React.FC<CheckBillModalProps> = ({
     const initialTotal = activeSubtotal + fee;
     setManualTotalStr(String(initialTotal));
     setIsTotalManuallyEdited(false);
+    setPaymentMethod(order.paymentMethod || 'เงินสด');
+    setTransferAmountStr(
+      String(
+        typeof order.transferAmount === 'number' && order.transferAmount > 0
+          ? order.transferAmount
+          : initialTotal
+      )
+    );
+    setIsTransferAmountEdited(false);
     setMarkAllServed(true);
     setShowAddMenuDrawer(false);
     setSearchQuery('');
@@ -88,8 +102,11 @@ export const CheckBillModal: React.FC<CheckBillModalProps> = ({
   useEffect(() => {
     if (!isTotalManuallyEdited) {
       setManualTotalStr(String(computedTotal));
+      if (!isTransferAmountEdited) {
+        setTransferAmountStr(String(computedTotal));
+      }
     }
-  }, [computedTotal, isTotalManuallyEdited]);
+  }, [computedTotal, isTotalManuallyEdited, isTransferAmountEdited]);
 
   const categories = useMemo(
     () => Array.from(new Set(menus.map((m) => m.category))).filter(Boolean),
@@ -123,6 +140,11 @@ export const CheckBillModal: React.FC<CheckBillModalProps> = ({
   };
 
   const handleAddMenu = (menu: MenuItem) => {
+    const stock = getMenuStockStatus(menu);
+    if (stock.isOutOfStock) {
+      onNotify(`❌ "${menu.name}" สินค้าหมดแล้ว`, 'error');
+      return;
+    }
     setItems((prev) => {
       const existingIdx = prev.findIndex((it) => it.menuId === menu.id);
       if (existingIdx >= 0) {
@@ -149,6 +171,10 @@ export const CheckBillModal: React.FC<CheckBillModalProps> = ({
   };
 
   const parsedFinalTotal = Math.max(0, Number(manualTotalStr) || 0);
+  const parsedTransferAmount =
+    paymentMethod === 'โอนชำระ'
+      ? Math.max(0, Number(transferAmountStr) || parsedFinalTotal)
+      : undefined;
   const adjustmentDiff = parsedFinalTotal - computedTotal;
 
   const handleConfirmCheckout = async (andPrint: boolean = false) => {
@@ -165,24 +191,44 @@ export const CheckBillModal: React.FC<CheckBillModalProps> = ({
         deliveryFee,
         finalTotalAmount: parsedFinalTotal,
         markAllItemsServed: markAllServed,
+        paymentMethod,
+        paymentStatus: 'paid',
+        transferAmount: parsedTransferAmount,
       });
 
-      audioAlert.playOrderStatusAlert(
-        {
-          customerName: checkedOutOrder.customerName,
-          tableNumber: checkedOutOrder.tableNumber,
-          deliveryType: checkedOutOrder.deliveryType,
-          orderNumber: checkedOutOrder.orderNumber,
-          status: 'เช็คบิล',
-        },
-        'เช็คบิล'
-      );
+      if (paymentMethod === 'โอนชำระ') {
+        const paidAmt = parsedTransferAmount ?? parsedFinalTotal;
+        const tKey = `${checkedOutOrder.id}_${
+          checkedOutOrder.transferReportedAt ||
+          checkedOutOrder.paidAt ||
+          checkedOutOrder.checkedOutAt ||
+          paidAmt
+        }`;
+        audioAlert.playTransferPaymentReceivedAlert({
+          amount: paidAmt,
+          order: checkedOutOrder,
+          dedupKey: tKey,
+        });
+      } else {
+        audioAlert.playOrderStatusAlert(
+          {
+            customerName: checkedOutOrder.customerName,
+            tableNumber: checkedOutOrder.tableNumber,
+            deliveryType: checkedOutOrder.deliveryType,
+            orderNumber: checkedOutOrder.orderNumber,
+            status: 'เช็คบิล',
+          },
+          'เช็คบิล'
+        );
+      }
 
       const hasTable = Boolean(
         checkedOutOrder.tableNumber || /โต๊ะ\s*\d+/.test(checkedOutOrder.customerName || '')
       );
       onNotify(
-        hasTable
+        paymentMethod === 'โอนชำระ'
+          ? `📲 เช็คบิลรับเงินโอน #${checkedOutOrder.orderNumber} ยอด ฿${(parsedTransferAmount ?? parsedFinalTotal).toLocaleString()} เรียบร้อย`
+          : hasTable
           ? `💰 เช็คบิล #${checkedOutOrder.orderNumber} ยอด ฿${parsedFinalTotal.toLocaleString()} เรียบร้อย (คืนโต๊ะว่างแล้ว)`
           : `💰 เช็คบิล #${checkedOutOrder.orderNumber} ยอด ฿${parsedFinalTotal.toLocaleString()} เรียบร้อย`,
         'success'
@@ -299,31 +345,42 @@ export const CheckBillModal: React.FC<CheckBillModalProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-0.5">
-                {filteredMenus.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => handleAddMenu(m)}
-                    className="flex items-center justify-between gap-2 p-2 bg-white hover:bg-amber-100/60 border border-stone-200 hover:border-amber-400 rounded-xl text-left transition active:scale-[0.98] cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <img
-                        src={normalizeMenuImageUrl(m.imageUrl, m.name)}
-                        alt={m.name}
-                        className="w-8 h-8 rounded-lg object-cover bg-stone-100 shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-stone-900 truncate">{m.name}</div>
-                        <div className="text-[11px] font-black text-red-600 tabular-nums">
-                          ฿{m.price.toLocaleString()}
+                {filteredMenus.map((m) => {
+                  const stock = getMenuStockStatus(m);
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      disabled={stock.isOutOfStock}
+                      onClick={() => handleAddMenu(m)}
+                      className="flex items-center justify-between gap-2 p-2 bg-white hover:bg-amber-100/60 disabled:bg-stone-100 disabled:opacity-60 border border-stone-200 hover:border-amber-400 rounded-xl text-left transition active:scale-[0.98] cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <img
+                          src={normalizeMenuImageUrl(m.imageUrl, m.name)}
+                          alt={m.name}
+                          className={`w-8 h-8 rounded-lg object-cover bg-stone-100 shrink-0 ${stock.isOutOfStock ? 'grayscale' : ''}`}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-stone-900 truncate">{m.name}</div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[11px] font-black text-red-600 tabular-nums">
+                              ฿{m.price.toLocaleString()}
+                            </span>
+                            {(stock.isTracked || stock.isOutOfStock) && (
+                              <span className="text-[9.5px] font-bold px-1 rounded bg-amber-100 text-amber-900">
+                                {stock.label}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    <span className="w-7 h-7 rounded-full bg-amber-500 text-stone-950 flex items-center justify-center shrink-0">
-                      <Plus className="w-3.5 h-3.5 stroke-[3]" />
-                    </span>
-                  </button>
-                ))}
+                      <span className="w-7 h-7 rounded-full bg-amber-500 text-stone-950 flex items-center justify-center shrink-0">
+                        <Plus className="w-3.5 h-3.5 stroke-[3]" />
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -464,6 +521,9 @@ export const CheckBillModal: React.FC<CheckBillModalProps> = ({
                   onChange={(e) => {
                     setIsTotalManuallyEdited(true);
                     setManualTotalStr(e.target.value);
+                    if (!isTransferAmountEdited) {
+                      setTransferAmountStr(e.target.value);
+                    }
                   }}
                   className="w-full min-w-0 flex-1 px-3 py-2 bg-amber-50/60 border-2 border-teal-500 rounded-xl text-right text-xl sm:text-2xl font-black text-red-600 tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-300"
                 />
@@ -474,6 +534,59 @@ export const CheckBillModal: React.FC<CheckBillModalProps> = ({
                   {adjustmentDiff < 0
                     ? `ส่วนลด/ปรับลดจากยอดคำนวณ -฿${Math.abs(adjustmentDiff).toLocaleString()}`
                     : `ปรับเพิ่มจากยอดคำนวณ +฿${adjustmentDiff.toLocaleString()}`}
+                </div>
+              )}
+            </div>
+
+            {/* Payment Method & Transfer Amount */}
+            <div className="pt-2.5 border-t border-stone-200 space-y-2">
+              <div className="text-xs font-black text-stone-800 flex items-center justify-between">
+                <span>วิธีชำระเงิน:</span>
+                {order.paymentMethod === 'โอนชำระ' && order.paymentStatus === 'paid' && (
+                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+                    📲 ลูกค้าแจ้งโอนแล้ว ฿{(order.transferAmount ?? order.totalAmount).toLocaleString()}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('เงินสด')}
+                  className={`py-2 px-3 rounded-xl text-xs font-black border transition cursor-pointer ${
+                    paymentMethod === 'เงินสด'
+                      ? 'bg-stone-900 text-white border-stone-900 shadow-2xs'
+                      : 'bg-stone-50 text-stone-700 border-stone-200 hover:bg-stone-100'
+                  }`}
+                >
+                  💵 เงินสด
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('โอนชำระ')}
+                  className={`py-2 px-3 rounded-xl text-xs font-black border transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                    paymentMethod === 'โอนชำระ'
+                      ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs'
+                      : 'bg-stone-50 text-stone-700 border-stone-200 hover:bg-stone-100'
+                  }`}
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>📲 โอนชำระ</span>
+                </button>
+              </div>
+              {paymentMethod === 'โอนชำระ' && (
+                <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-emerald-950 shrink-0">ยอดโอนเข้า (บาท):</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={transferAmountStr}
+                    onChange={(e) => {
+                      setIsTransferAmountEdited(true);
+                      setTransferAmountStr(e.target.value);
+                    }}
+                    className="w-28 px-2.5 py-1 bg-white border border-emerald-300 rounded-lg text-right font-black text-emerald-800 tabular-nums focus:outline-none focus:border-emerald-600"
+                  />
                 </div>
               )}
             </div>

@@ -50,7 +50,7 @@ function buildReceiptBitmap(
   if (!ctx) return new Uint8Array();
 
   // Estimate total height needed
-  const estimatedHeight = 680 + order.items.length * 48 + (order.address ? 40 : 0);
+  const estimatedHeight = 760 + order.items.length * 48 + (order.address ? 40 : 0);
   canvas.height = estimatedHeight;
 
   // Background must be pure white (0 in bitmap)
@@ -128,6 +128,13 @@ function buildReceiptBitmap(
   drawRow('วันที่สั่ง:', formatOrderDate(order.createdAt), false, 15);
   drawRow('เวลาสั่ง:', formatOrderTime(order.createdAt), false, 15);
   drawRow('รูปแบบ:', diningLabel, true, 16);
+  const paymentSummaryText =
+    order.paymentMethod === 'โอนชำระ'
+      ? order.paymentStatus === 'paid'
+        ? `โอนชำระแล้ว ฿${(order.transferAmount ?? order.totalAmount).toLocaleString()}`
+        : 'โอนชำระ (รอตรวจสอบ)'
+      : 'เงินสด';
+  drawRow('ชำระเงิน:', paymentSummaryText, true, 15);
   drawRow('สถานะ:', order.status || 'รับออเดอร์', true, 16);
 
   drawDashedLine(y);
@@ -382,6 +389,13 @@ export const OrderReceiptModal: React.FC<OrderReceiptModalProps> = ({
       )
       .join('\n');
 
+    const paymentLine =
+      order.paymentMethod === 'โอนชำระ'
+        ? order.paymentStatus === 'paid'
+          ? `โอนชำระแล้ว ฿${(order.transferAmount ?? order.totalAmount).toLocaleString()}`
+          : 'โอนชำระ (รอตรวจสอบ)'
+        : 'เงินสด';
+
     return `🧾 ใบเสร็จ / ใบแจ้งออเดอร์
 ร้าน: ${SHOP_INFO.name}
 โทร: ${SHOP_INFO.phone}
@@ -402,6 +416,7 @@ ${itemsText}
 ค่าจัดส่ง: ${order.deliveryFee === 0 ? 'ฟรี 0 บาท' : `฿${order.deliveryFee.toLocaleString()}`}
 --------------------------------
 ยอดรวมสุทธิ: ฿${order.totalAmount.toLocaleString()} บาท
+ชำระเงิน: ${paymentLine}
 --------------------------------
 สถานะ: ${order.status || 'รับออเดอร์'}
 🙏 ขอบพระคุณที่ใช้บริการครับ`;
@@ -1088,6 +1103,16 @@ ${itemsText}
                 <span className="text-stone-500">สถานะ:</span>
                 <span className="font-bold text-stone-900">
                   {order.status || 'รับออเดอร์'}
+                </span>
+              </div>
+              <div className="flex justify-between items-center">
+                <span className="text-stone-500">ชำระเงิน:</span>
+                <span className="font-bold text-stone-900">
+                  {order.paymentMethod === 'โอนชำระ'
+                    ? order.paymentStatus === 'paid'
+                      ? `📲 โอนชำระแล้ว ฿${(order.transferAmount ?? order.totalAmount).toLocaleString()}`
+                      : '📲 โอนชำระ (รอตรวจสอบ)'
+                    : '💵 เงินสด'}
                 </span>
               </div>
             </div>

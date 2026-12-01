@@ -9,6 +9,7 @@ import {
   Plus,
   Printer,
   Search,
+  Smartphone,
   Timer,
   Utensils,
   Wallet,
@@ -20,6 +21,7 @@ import {
   adjustOrderPrepTime,
   appendItemsToOrder,
   cancelOrderItem,
+  confirmOrderTransferPayment,
   getCategoryPriorityIndex,
   getEffectiveItemStatus,
   getOrderCompletionSummary,
@@ -38,6 +40,7 @@ import {
   resolveMenuPrepTimeMinutes,
 } from '../utils/orderPrepUtils';
 import { audioAlert } from '../utils/audioAlert';
+import { getMenuStockStatus } from '../utils/stockUtils';
 import {
   CircularStatusStepper,
   ITEM_STATUS_CIRCLES,
@@ -83,6 +86,7 @@ export const TableDetailModal: React.FC<TableDetailModalProps> = ({
   const [cancelReason, setCancelReason] = useState<string>(STOCKOUT_CANCEL_REASONS[0]);
   const [markMenuUnavailable, setMarkMenuUnavailable] = useState(true);
   const [isCancellingItem, setIsCancellingItem] = useState(false);
+  const [confirmingTransferId, setConfirmingTransferId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
@@ -242,6 +246,17 @@ export const TableDetailModal: React.FC<TableDetailModalProps> = ({
   };
 
   const handleAdjustAppendQty = (menuId: string, delta: number) => {
+    const menu = menus.find((m) => m.id === menuId);
+    const stock = menu ? getMenuStockStatus(menu) : null;
+    if (delta > 0 && stock?.isOutOfStock) {
+      onNotify(`❌ "${menu?.name}" สินค้าหมดแล้ว`, 'error');
+      return;
+    }
+    const current = pendingAppends[menuId] || 0;
+    if (delta > 0 && stock && stock.maxOrderableQty !== null && current + delta > stock.maxOrderableQty) {
+      onNotify(`📦 "${menu?.name}" คงเหลือในสต๊อกเพียง ${stock.maxOrderableQty} ที่`, 'error');
+      return;
+    }
     setPendingAppends((prev) => {
       const next = (prev[menuId] || 0) + delta;
       if (next <= 0) {
@@ -249,8 +264,33 @@ export const TableDetailModal: React.FC<TableDetailModalProps> = ({
         delete copy[menuId];
         return copy;
       }
+      if (stock && stock.maxOrderableQty !== null && next > stock.maxOrderableQty) {
+        return { ...prev, [menuId]: stock.maxOrderableQty };
+      }
       return { ...prev, [menuId]: next };
     });
+  };
+
+  const handleConfirmTableTransfer = async (order: Order) => {
+    if (confirmingTransferId === order.id) return;
+    try {
+      setConfirmingTransferId(order.id);
+      const res = await confirmOrderTransferPayment(order, order.totalAmount, 'admin');
+      audioAlert.playTransferPaymentReceivedAlert({
+        amount: res.transferAmount,
+        order,
+        dedupKey: `${order.id}_${res.transferReportedAt}`,
+      });
+      onNotify(
+        `💰 ยืนยันโอนเข้า #${order.orderNumber} ยอด ฿${res.transferAmount.toLocaleString()} แล้ว`,
+        'success'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'ไม่สามารถยืนยันการโอนเงินได้';
+      onNotify(msg, 'error');
+    } finally {
+      setConfirmingTransferId(null);
+    }
   };
 
   const handleAdjustPrepTime = async (ord: Order, nextMinutes: number) => {
@@ -350,8 +390,9 @@ export const TableDetailModal: React.FC<TableDetailModalProps> = ({
       onNotify(`✅ เพิ่มเมนูลง ${table.name} (#${order.orderNumber}) เรียบร้อย`, 'success');
       setPendingAppends({});
       setAddingForOrderId(null);
-    } catch {
-      onNotify('ไม่สามารถเพิ่มรายการลงออเดอร์ได้', 'error');
+    } catch (err) {
+      const errMsg = err instanceof Error && err.message ? err.message : 'ไม่สามารถเพิ่มรายการลงออเดอร์ได้';
+      onNotify(errMsg, 'error');
     } finally {
       setIsSavingAppend(false);
     }
@@ -498,8 +539,21 @@ export const TableDetailModal: React.FC<TableDetailModalProps> = ({
                           </span>
                         )}
                       </div>
-                      <div className="text-xs font-bold text-stone-700 mt-0.5">
-                        {ord.customerName || table.name}
+                      <div className="text-xs font-bold text-stone-700 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                        <span>{ord.customerName || table.name}</span>
+                        {ord.paymentMethod === 'โอนชำระ' && ord.paymentStatus === 'paid' ? (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-black">
+                            📲 โอนเข้าแล้ว ฿{(ord.transferAmount ?? ord.totalAmount).toLocaleString()}
+                          </span>
+                        ) : ord.paymentMethod === 'โอนชำระ' ? (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black">
+                            ⏳ รอโอน
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-stone-100 text-stone-600 text-[10px] font-bold">
+                            💵 เงินสด
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -658,11 +712,15 @@ export const TableDetailModal: React.FC<TableDetailModalProps> = ({
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto">
                           {filteredMenus.map((m) => {
                             const qty = pendingAppends[m.id] || 0;
+                            const stock = getMenuStockStatus(m);
+                            const reachedMax = stock.maxOrderableQty !== null && qty >= stock.maxOrderableQty;
                             return (
                               <div
                                 key={m.id}
                                 className={`p-2 rounded-xl border flex items-center justify-between gap-2 ${
-                                  qty > 0
+                                  stock.isOutOfStock
+                                    ? 'bg-stone-100 border-stone-200 opacity-65'
+                                    : qty > 0
                                     ? 'bg-amber-100/70 border-amber-400'
                                     : 'bg-white border-stone-200'
                                 }`}
@@ -671,15 +729,32 @@ export const TableDetailModal: React.FC<TableDetailModalProps> = ({
                                   <img
                                     src={normalizeMenuImageUrl(m.imageUrl, m.name)}
                                     alt={m.name}
-                                    className="w-8 h-8 rounded-lg object-cover bg-stone-100 shrink-0"
+                                    className={`w-8 h-8 rounded-lg object-cover bg-stone-100 shrink-0 ${stock.isOutOfStock ? 'grayscale' : ''}`}
                                   />
                                   <div className="min-w-0">
                                     <div className="text-xs font-bold truncate">{m.name}</div>
-                                    <div className="text-[11px] font-black text-red-600">฿{m.price}</div>
+                                    <div className="flex items-center gap-1 flex-wrap">
+                                      <span className="text-[11px] font-black text-red-600">฿{m.price}</span>
+                                      {(stock.isTracked || stock.isOutOfStock) && (
+                                        <span
+                                          className={`px-1 rounded text-[9px] font-bold ${
+                                            stock.isOutOfStock
+                                              ? 'bg-rose-100 text-rose-700'
+                                              : 'bg-amber-100 text-amber-900'
+                                          }`}
+                                        >
+                                          {stock.label}
+                                        </span>
+                                      )}
+                                    </div>
                                   </div>
                                 </div>
                                 <div className="flex items-center gap-1 shrink-0">
-                                  {qty > 0 ? (
+                                  {stock.isOutOfStock ? (
+                                    <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-black">
+                                      หมด
+                                    </span>
+                                  ) : qty > 0 ? (
                                     <>
                                       <button
                                         type="button"
@@ -691,8 +766,9 @@ export const TableDetailModal: React.FC<TableDetailModalProps> = ({
                                       <span className="w-5 text-center text-xs font-black">{qty}</span>
                                       <button
                                         type="button"
+                                        disabled={reachedMax}
                                         onClick={() => handleAdjustAppendQty(m.id, 1)}
-                                        className="w-7 h-7 rounded-lg bg-amber-500 text-stone-950 font-black text-xs cursor-pointer"
+                                        className="w-7 h-7 rounded-lg bg-amber-500 disabled:bg-stone-300 text-stone-950 font-black text-xs cursor-pointer disabled:cursor-not-allowed"
                                       >
                                         +
                                       </button>
@@ -950,7 +1026,22 @@ export const TableDetailModal: React.FC<TableDetailModalProps> = ({
                   </div>
 
                   {/* Bottom Buttons for this Table Order */}
-                  <div className="flex items-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {ord.paymentStatus !== 'paid' && !ord.isCancelled && normStatus !== 'ยกเลิก' && (
+                      <button
+                        type="button"
+                        disabled={confirmingTransferId === ord.id}
+                        onClick={() => handleConfirmTableTransfer(ord)}
+                        className="px-3 py-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        {confirmingTransferId === ord.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Smartphone className="w-3.5 h-3.5" />
+                        )}
+                        <span>📲 ยืนยันโอนเข้า</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {

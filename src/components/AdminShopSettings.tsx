@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  CreditCard,
   Download,
   ExternalLink,
   Eye,
@@ -28,6 +29,7 @@ import {
   Store,
   Tag,
   Truck,
+  Volume2,
   Zap,
 } from 'lucide-react';
 import { ShopSettings } from '../types';
@@ -37,6 +39,7 @@ import { AdminHeroImageManager } from './AdminHeroImageManager';
 import { AdminLinkManagerModal } from './AdminLinkManagerModal';
 import { CURRENT_REVISION, getRevisionFileName } from '../revisionInfo';
 import { DEFAULT_SHOP_PREP_MINUTES } from '../utils/orderPrepUtils';
+import { audioAlert } from '../utils/audioAlert';
 
 interface AdminShopSettingsProps {
   settings: ShopSettings;
@@ -131,6 +134,12 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
     String(settings.defaultPrepTimeMinutes || DEFAULT_SHOP_PREP_MINUTES)
   );
 
+  // PromptPay & Bank Transfer settings
+  const [promptPayNumber, setPromptPayNumber] = useState<string>(settings.promptPayNumber || '');
+  const [bankName, setBankName] = useState<string>(settings.bankName || '');
+  const [bankAccountNumber, setBankAccountNumber] = useState<string>(settings.bankAccountNumber || '');
+  const [bankAccountName, setBankAccountName] = useState<string>(settings.bankAccountName || '');
+
   useEffect(() => {
     if (typeof settings.shopLatitude === 'number' && !isNaN(settings.shopLatitude)) {
       setShopLatitude(settings.shopLatitude.toString());
@@ -141,7 +150,19 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
     if (typeof settings.defaultPrepTimeMinutes === 'number' && settings.defaultPrepTimeMinutes > 0) {
       setDefaultPrepTimeMinutes(String(settings.defaultPrepTimeMinutes));
     }
-  }, [settings.shopLatitude, settings.shopLongitude, settings.defaultPrepTimeMinutes]);
+    setPromptPayNumber(settings.promptPayNumber || '');
+    setBankName(settings.bankName || '');
+    setBankAccountNumber(settings.bankAccountNumber || '');
+    setBankAccountName(settings.bankAccountName || '');
+  }, [
+    settings.shopLatitude,
+    settings.shopLongitude,
+    settings.defaultPrepTimeMinutes,
+    settings.promptPayNumber,
+    settings.bankName,
+    settings.bankAccountNumber,
+    settings.bankAccountName,
+  ]);
 
   const [isSaving, setIsSaving] = useState(false);
 
@@ -229,6 +250,10 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
         lineNotifyToken: lineNotifyToken.trim(),
         lineNotifySendOnCreate,
         defaultPrepTimeMinutes: parsedPrepDefault,
+        promptPayNumber: promptPayNumber.trim(),
+        bankName: bankName.trim(),
+        bankAccountNumber: bankAccountNumber.trim(),
+        bankAccountName: bankAccountName.trim(),
       });
 
       onNotify('บันทึกการตั้งค่าร้าน, LINE Official Account และระบบแจ้งเตือนเรียบร้อยแล้ว', 'success');
@@ -1197,6 +1222,93 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
               className="w-28 px-3.5 py-2 bg-stone-50 border border-stone-300 rounded-xl text-sm font-black text-sky-900 focus:outline-none focus:border-sky-500 focus:bg-white tabular-nums"
             />
             <span className="text-xs font-semibold text-stone-600">นาที (ค่าแนะนำ 10-15 นาที)</span>
+          </div>
+        </div>
+
+        {/* 5.6 PromptPay / Bank Transfer & Voice Alert Card */}
+        <div className="bg-white rounded-2xl p-5 border border-stone-200 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-100">
+            <div className="flex items-center gap-2 text-sm font-bold text-stone-800">
+              <CreditCard className="w-4 h-4 text-emerald-600" />
+              <span>ข้อมูลรับโอนชำระ (พร้อมเพย์ / ธนาคาร) &amp; เสียงแจ้งเตือนเงินเข้า</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                audioAlert.playTransferPaymentReceivedAlert({
+                  amount: 350,
+                  bypassEnabledCheck: true,
+                  dedupKey: `test_${Date.now()}`,
+                });
+                onNotify('🔊 ทดสอบเสียงแจ้งเตือน: "เงินเข้าแล้ว ยอดโอน 350 บาท"', 'success');
+              }}
+              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer"
+            >
+              <Volume2 className="w-3.5 h-3.5" />
+              <span>🔊 ทดสอบเสียง &quot;เงินเข้าแล้ว&quot;</span>
+            </button>
+          </div>
+
+          <p className="text-xs text-stone-600 leading-relaxed">
+            ข้อมูลบัญชีนี้จะแสดงให้ลูกค้าเห็นเมื่อเลือกชำระแบบ <strong>โอนชำระ</strong> และเมื่อลูกค้ากดยืนยันโอนเงินหรือแอดมินกดยืนยันโอนเข้า เครื่องหลังร้านจะมีเสียงพูดแจ้งทันทีว่า <strong>&quot;เงินเข้าแล้ว ยอดโอน ... บาท&quot;</strong>
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div>
+              <label className="block font-semibold text-stone-700 mb-1">
+                เบอร์พร้อมเพย์ / เลขประจำตัวพร้อมเพย์
+              </label>
+              <input
+                type="text"
+                maxLength={40}
+                value={promptPayNumber}
+                onChange={(e) => setPromptPayNumber(e.target.value)}
+                placeholder="เช่น 0850451606"
+                className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl font-mono font-semibold focus:outline-none focus:border-emerald-500 focus:bg-white"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-stone-700 mb-1">
+                ชื่อธนาคาร (ถ้ามี)
+              </label>
+              <input
+                type="text"
+                maxLength={80}
+                value={bankName}
+                onChange={(e) => setBankName(e.target.value)}
+                placeholder="เช่น กสิกรไทย / ไทยพาณิชย์ / กรุงไทย"
+                className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl font-medium focus:outline-none focus:border-emerald-500 focus:bg-white"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-stone-700 mb-1">
+                เลขที่บัญชีธนาคาร
+              </label>
+              <input
+                type="text"
+                maxLength={40}
+                value={bankAccountNumber}
+                onChange={(e) => setBankAccountNumber(e.target.value)}
+                placeholder="เช่น 123-4-56789-0"
+                className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl font-mono font-semibold focus:outline-none focus:border-emerald-500 focus:bg-white"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-stone-700 mb-1">
+                ชื่อบัญชี
+              </label>
+              <input
+                type="text"
+                maxLength={120}
+                value={bankAccountName}
+                onChange={(e) => setBankAccountName(e.target.value)}
+                placeholder="เช่น บจก./คุณ บ้านสเต็กออนไลน์"
+                className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl font-medium focus:outline-none focus:border-emerald-500 focus:bg-white"
+              />
+            </div>
           </div>
         </div>
 

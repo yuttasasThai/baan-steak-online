@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  ArrowRight,
   Ban,
   Bell,
   Calendar,
@@ -10,12 +11,16 @@ import {
   Clock,
   ExternalLink,
   Gift,
+  ListChecks,
   Loader2,
   MapPin,
+  PanelLeftClose,
+  PanelLeftOpen,
   Phone,
   Plus,
   Printer,
   ShoppingBag,
+  Smartphone,
   Store,
   Timer,
   Truck,
@@ -30,6 +35,7 @@ import {
   adjustOrderPrepTime,
   cancelOrder,
   clearOrdersHistory,
+  confirmOrderTransferPayment,
   deleteOrder,
   extractOrderTableIdentifier,
   getOrderCompletionSummary,
@@ -148,6 +154,29 @@ export function renderDeliveryTypeBadge(deliveryType?: DiningType, tableNumber?:
     <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-sky-100 text-sky-900 border border-sky-300 rounded-xl text-xs font-black whitespace-nowrap shadow-2xs">
       <Truck className="w-3.5 h-3.5 text-sky-700 shrink-0" />
       <span>🛵 นำส่ง (ส่งถึงบ้าน)</span>
+    </span>
+  );
+}
+
+export function renderPaymentBadge(order: Order) {
+  if (order.paymentMethod === 'โอนชำระ' && order.paymentStatus === 'paid') {
+    const amt = order.transferAmount ?? order.totalAmount;
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-900 border border-emerald-300 whitespace-nowrap">
+        <span>📲 โอนแล้ว ฿{amt.toLocaleString()}</span>
+      </span>
+    );
+  }
+  if (order.paymentMethod === 'โอนชำระ') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300 whitespace-nowrap">
+        <span>⏳ รอโอน ฿{order.totalAmount.toLocaleString()}</span>
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-stone-100 text-stone-700 border border-stone-200 whitespace-nowrap">
+      <span>💵 เงินสด</span>
     </span>
   );
 }
@@ -276,11 +305,46 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
   const [isDeletingSingle, setIsDeletingSingle] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [adjustingPrepId, setAdjustingPrepId] = useState<string | null>(null);
+  const [confirmingTransferId, setConfirmingTransferId] = useState<string | null>(null);
+  const [isDetailDockCollapsed, setIsDetailDockCollapsed] = useState(false);
+  const [detailActionPopup, setDetailActionPopup] = useState<'advance-status' | 'confirm-transfer' | null>(null);
+  const [transferPopupAmount, setTransferPopupAmount] = useState<string>('');
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 15000);
     return () => window.clearInterval(timer);
   }, []);
+
+  const handleConfirmTransferPayment = async (order: Order, overrideAmount?: number) => {
+    if (confirmingTransferId) return;
+    setConfirmingTransferId(order.id);
+    try {
+      const targetAmount =
+        typeof overrideAmount === 'number' && Number.isFinite(overrideAmount) && overrideAmount >= 0
+          ? overrideAmount
+          : order.totalAmount;
+      const res = await confirmOrderTransferPayment(order, targetAmount, 'admin');
+      const dedupKey = `${order.id}_${res.transferReportedAt}`;
+      audioAlert.playTransferPaymentReceivedAlert({
+        amount: res.transferAmount,
+        order,
+        dedupKey,
+      });
+      onNotify(
+        `💰 ยืนยันรับโอน #${order.orderNumber} ยอด ฿${res.transferAmount.toLocaleString()} แล้ว`,
+        'success'
+      );
+      setDetailActionPopup(null);
+    } catch (err) {
+      console.error('Confirm transfer error:', err);
+      onNotify(
+        err instanceof Error && err.message ? err.message : 'ไม่สามารถยืนยันยอดโอนได้',
+        'error'
+      );
+    } finally {
+      setConfirmingTransferId(null);
+    }
+  };
 
   const handleAdjustPrepTarget = async (order: Order, currentTarget: number, delta: number) => {
     const nextTarget = Math.max(1, Math.min(180, currentTarget + delta));
@@ -516,6 +580,11 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
   }, [normalizedOrders]);
 
   // Live synced references for modals
+  const liveDetailOrder = useMemo(
+    () => (detailOrder ? normalizedOrders.find((o) => o.id === detailOrder.id) || detailOrder : null),
+    [normalizedOrders, detailOrder]
+  );
+
   const liveStatusModalOrder = useMemo(
     () => (statusModalOrderId ? normalizedOrders.find((o) => o.id === statusModalOrderId) || null : null),
     [normalizedOrders, statusModalOrderId]
@@ -1129,11 +1198,14 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
                           {renderDeliveryTypeBadge(order.deliveryType, order.tableNumber)}
                         </td>
 
-                        {/* Total Amount */}
+                        {/* Total Amount & Payment Badge */}
                         <td className="py-3.5 px-3 text-right whitespace-nowrap">
-                          <strong className="text-sm font-black text-red-600">
-                            {order.totalAmount.toLocaleString()} บ.
-                          </strong>
+                          <div className="flex flex-col items-end gap-1">
+                            <strong className="text-sm font-black text-red-600">
+                              {order.totalAmount.toLocaleString()} บ.
+                            </strong>
+                            {renderPaymentBadge(order)}
+                          </div>
                         </td>
 
                         {/* Status Circular Stepper & SLA Timer & Warnings */}
@@ -1277,6 +1349,24 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
                               <Wallet className="w-3.5 h-3.5" />
                               <span>💰 เช็คบิล (สรุปยอด)</span>
                             </button>
+
+                            {/* ปุ่มยืนยันยอดโอนเข้าด่วน (เมื่อลูกค้าโอนชำระก่อนเช็คบิล) */}
+                            {order.paymentStatus !== 'paid' && !order.isCancelled && order.status !== 'ยกเลิก' && (
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmTransferPayment(order)}
+                                disabled={confirmingTransferId === order.id}
+                                className="w-full py-1.5 px-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 active:scale-98 disabled:opacity-60 text-[11px] font-black rounded-lg shadow-2xs transition flex items-center justify-center gap-1 cursor-pointer"
+                                title="ยืนยันว่าลูกค้าโอนชำระเข้าบัญชีแล้ว และแจ้งเตือนด้วยเสียง"
+                              >
+                                {confirmingTransferId === order.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Smartphone className="w-3.5 h-3.5 text-emerald-700" />
+                                )}
+                                <span>📲 ยืนยันโอนเข้า</span>
+                              </button>
+                            )}
 
                             {/* ปุ่ม ยกเลิก ออเดอร์ */}
                             <button
@@ -1457,9 +1547,12 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
                           {order.totalAmount.toLocaleString()} บ.
                         </td>
                         <td className="py-3 px-3 text-center">
-                          <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
-                            🟢 ส่งแล้ว
-                          </span>
+                          <div className="flex flex-col items-center gap-1">
+                            <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
+                              🟢 ส่งแล้ว
+                            </span>
+                            {renderPaymentBadge(order)}
+                          </div>
                         </td>
                         <td className="py-3 px-3 text-center">
                           <div className="flex items-center justify-center gap-1 flex-wrap">
@@ -1473,6 +1566,22 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
                               <Wallet className="w-3 h-3" />
                               <span>เช็คบิล</span>
                             </button>
+                            {order.paymentStatus !== 'paid' && !order.isCancelled && order.status !== 'ยกเลิก' && (
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmTransferPayment(order)}
+                                disabled={confirmingTransferId === order.id}
+                                className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-lg text-[11px] font-black flex items-center gap-1 cursor-pointer transition disabled:opacity-60"
+                                title="ยืนยันว่าลูกค้าโอนชำระเข้าบัญชีแล้ว"
+                              >
+                                {confirmingTransferId === order.id ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Smartphone className="w-3 h-3 text-emerald-700" />
+                                )}
+                                <span>ยืนยันโอนเข้า</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => setOrderToAppend(order)}
@@ -1619,9 +1728,12 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
                           {order.totalAmount.toLocaleString()} บ.
                         </td>
                         <td className="py-3 px-3 text-center">
-                          <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-black bg-teal-100 text-teal-900 border border-teal-400">
-                            💰 เช็คบิลแล้ว
-                          </span>
+                          <div className="flex flex-col items-center gap-1">
+                            <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-black bg-teal-100 text-teal-900 border border-teal-400">
+                              💰 เช็คบิลแล้ว
+                            </span>
+                            {renderPaymentBadge(order)}
+                          </div>
                         </td>
                         <td className="py-3 px-3 text-center">
                           <div className="flex items-center justify-center gap-1">
@@ -1805,7 +1917,7 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
 
       {/* 7. CONFIRM CANCEL ORDER MODAL */}
       {orderToCancel && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fadeIn text-stone-900">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fadeIn text-stone-900">
           <div className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden border border-rose-200 p-5 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-stone-100">
               <div className="flex items-center gap-2">
@@ -1873,323 +1985,622 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
         </div>
       )}
 
-      {/* 8. ORDER DETAILS MODAL (View Full Address, GPS, Google Maps, Breakdown) */}
-      {detailOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fadeIn text-stone-900">
-          <div className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden border border-stone-200 space-y-4 p-5 max-h-[90vh] overflow-y-auto">
-            {/* Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-stone-100">
-              <div>
-                <h3 className="text-base font-black text-red-600">
-                  รายละเอียดออเดอร์ #{detailOrder.orderNumber}
-                </h3>
-                <p className="text-[11px] text-stone-500">
-                  {formatOrderDateTime(detailOrder.createdAt)}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDetailOrder(null)}
-                className="p-1.5 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-500 transition cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      {/* 8. ORDER DETAILS MODAL (Collapsible Left 3D Circular Icon Dock + Clean Detail Panel + Action Popups) */}
+      {liveDetailOrder && (() => {
+        const isActiveDetailOrder =
+          liveDetailOrder.status !== 'เช็คบิล' &&
+          liveDetailOrder.status !== 'ยกเลิก' &&
+          !liveDetailOrder.isCancelled;
+        const nextDetailStatus = NEXT_ORDER_STATUS_MAP[liveDetailOrder.status];
+        const canConfirmDetailTransfer =
+          isActiveDetailOrder && liveDetailOrder.paymentStatus !== 'paid';
 
-            {/* นัดรับอาหาร Highlight Banner */}
-            {detailOrder.deliveryType === 'นัดรับอาหาร' && (
-              <div className="bg-amber-100 border-2 border-amber-400 p-3 rounded-2xl text-xs text-amber-950 flex items-center justify-between gap-2 shadow-xs animate-fadeIn">
-                <div className="flex items-center gap-2 font-black">
-                  <MapPin className="w-5 h-5 text-amber-800 shrink-0 fill-amber-600" />
-                  <div>
-                    <div className="text-xs font-black text-amber-950">📍 ออเดอร์นี้เป็น: นัดรับอาหาร</div>
-                    <div className="text-[11px] text-amber-900 font-medium">ลูกค้านัดหมายมารับอาหาร (โทรนัดหมายเพื่อนัดรับ)</div>
-                  </div>
-                </div>
-                <a
-                  href={`tel:${detailOrder.customerPhone}`}
-                  className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-stone-950 font-black rounded-xl text-xs flex items-center gap-1 shadow-xs shrink-0"
+        type DockCircleTone = 'emerald' | 'red' | 'amber' | 'obsidian' | 'teal' | 'gold' | 'rose' | 'crimson';
+        const circleToneClasses: Record<DockCircleTone, string> = {
+          emerald:
+            'bg-gradient-to-b from-emerald-400 via-emerald-500 to-emerald-700 text-white shadow-[inset_0_2px_2px_rgba(255,255,255,0.65),inset_0_-3px_4px_rgba(0,0,0,0.22),0_5px_0_#047857,0_8px_14px_rgba(16,185,129,0.28)] active:shadow-[inset_0_2px_3px_rgba(0,0,0,0.25),0_2px_0_#047857]',
+          red:
+            'bg-gradient-to-b from-rose-400 via-red-500 to-red-700 text-white shadow-[inset_0_2px_2px_rgba(255,255,255,0.6),inset_0_-3px_4px_rgba(0,0,0,0.24),0_5px_0_#991b1b,0_8px_14px_rgba(220,38,38,0.28)] active:shadow-[inset_0_2px_3px_rgba(0,0,0,0.25),0_2px_0_#991b1b]',
+          amber:
+            'bg-gradient-to-b from-amber-200 via-amber-400 to-amber-600 text-stone-950 shadow-[inset_0_2px_2px_rgba(255,255,255,0.8),inset_0_-3px_4px_rgba(0,0,0,0.18),0_5px_0_#b45309,0_8px_14px_rgba(245,158,11,0.26)] active:shadow-[inset_0_2px_3px_rgba(0,0,0,0.2),0_2px_0_#b45309]',
+          obsidian:
+            'bg-gradient-to-b from-stone-600 via-stone-800 to-stone-950 text-amber-300 shadow-[inset_0_2px_2px_rgba(255,255,255,0.35),inset_0_-3px_4px_rgba(0,0,0,0.45),0_5px_0_#1c1917,0_8px_14px_rgba(28,25,23,0.32)] active:shadow-[inset_0_2px_3px_rgba(0,0,0,0.4),0_2px_0_#1c1917]',
+          teal:
+            'bg-gradient-to-b from-teal-300 via-teal-500 to-emerald-700 text-white shadow-[inset_0_2px_2px_rgba(255,255,255,0.65),inset_0_-3px_4px_rgba(0,0,0,0.22),0_5px_0_#0f766e,0_8px_14px_rgba(13,148,136,0.28)] active:shadow-[inset_0_2px_3px_rgba(0,0,0,0.25),0_2px_0_#0f766e]',
+          gold:
+            'bg-gradient-to-b from-yellow-200 via-amber-400 to-orange-500 text-stone-950 shadow-[inset_0_2px_2px_rgba(255,255,255,0.85),inset_0_-3px_4px_rgba(0,0,0,0.18),0_5px_0_#c2410c,0_8px_14px_rgba(249,115,22,0.25)] active:shadow-[inset_0_2px_3px_rgba(0,0,0,0.2),0_2px_0_#c2410c]',
+          rose:
+            'bg-gradient-to-b from-rose-200 via-rose-400 to-rose-600 text-white shadow-[inset_0_2px_2px_rgba(255,255,255,0.7),inset_0_-3px_4px_rgba(0,0,0,0.2),0_5px_0_#be123c,0_8px_14px_rgba(225,29,72,0.22)] active:shadow-[inset_0_2px_3px_rgba(0,0,0,0.22),0_2px_0_#be123c]',
+          crimson:
+            'bg-gradient-to-b from-red-400 via-rose-600 to-rose-800 text-white shadow-[inset_0_2px_2px_rgba(255,255,255,0.55),inset_0_-3px_4px_rgba(0,0,0,0.3),0_5px_0_#881337,0_8px_14px_rgba(159,18,57,0.26)] active:shadow-[inset_0_2px_3px_rgba(0,0,0,0.3),0_2px_0_#881337]',
+        };
+
+        const dockItems: Array<{
+          key: string;
+          label: string;
+          title: string;
+          tone: DockCircleTone;
+          icon: React.ReactNode;
+          disabled?: boolean;
+          onClick: () => void;
+        }> = [];
+
+        if (isActiveDetailOrder && nextDetailStatus) {
+          dockItems.push({
+            key: 'next-status',
+            label:
+              liveDetailOrder.status === 'รับออเดอร์'
+                ? 'รับออเดอร์'
+                : nextDetailStatus === 'เช็คบิล'
+                ? 'เช็คบิล'
+                : nextDetailStatus,
+            title:
+              liveDetailOrder.status === 'รับออเดอร์'
+                ? 'กดรับออเดอร์ (เริ่มทำ)'
+                : `เปลี่ยนสถานะเป็น ${nextDetailStatus}`,
+            tone:
+              liveDetailOrder.status === 'รับออเดอร์'
+                ? 'emerald'
+                : nextDetailStatus === 'เช็คบิล'
+                ? 'teal'
+                : 'red',
+            icon:
+              liveDetailOrder.status === 'รับออเดอร์' ? (
+                <CheckCircle2 className="w-5 h-5 drop-shadow-2xs" />
+              ) : nextDetailStatus === 'เช็คบิล' ? (
+                <Wallet className="w-5 h-5 drop-shadow-2xs" />
+              ) : (
+                <ChevronRight className="w-5 h-5 stroke-[2.75] drop-shadow-2xs" />
+              ),
+            disabled: updatingId === liveDetailOrder.id,
+            onClick: () => {
+              if (nextDetailStatus === 'เช็คบิล') {
+                setCheckBillOrderId(liveDetailOrder.id);
+              } else {
+                setDetailActionPopup('advance-status');
+              }
+            },
+          });
+        }
+
+        if (isActiveDetailOrder) {
+          dockItems.push(
+            {
+              key: 'item-status',
+              label: 'รายเมนู',
+              title: 'อัปเดตสถานะรายเมนู (เปิด Popup)',
+              tone: 'amber',
+              icon: <ListChecks className="w-5 h-5 drop-shadow-2xs" />,
+              onClick: () => setStatusModalOrderId(liveDetailOrder.id),
+            },
+            {
+              key: 'append-item',
+              label: 'สั่งเพิ่ม',
+              title: 'สั่งอาหารเพิ่มลงในออเดอร์ (เปิด Popup)',
+              tone: 'obsidian',
+              icon: <Plus className="w-5 h-5 stroke-[3] drop-shadow-2xs" />,
+              onClick: () => setOrderToAppend(liveDetailOrder),
+            }
+          );
+          if (nextDetailStatus !== 'เช็คบิล') {
+            dockItems.push({
+              key: 'check-bill',
+              label: 'เช็คบิล',
+              title: 'เช็คบิล / สรุปยอด (เปิด Popup)',
+              tone: 'teal',
+              icon: <Wallet className="w-5 h-5 drop-shadow-2xs" />,
+              disabled: updatingId === liveDetailOrder.id,
+              onClick: () => setCheckBillOrderId(liveDetailOrder.id),
+            });
+          }
+        }
+
+        if (canConfirmDetailTransfer) {
+          dockItems.push({
+            key: 'confirm-transfer',
+            label: 'ยืนยันโอน',
+            title: 'ยืนยันลูกค้าโอนเงินเข้าแล้ว (เปิด Popup)',
+            tone: 'emerald',
+            icon: <Smartphone className="w-5 h-5 drop-shadow-2xs" />,
+            disabled: confirmingTransferId === liveDetailOrder.id,
+            onClick: () => {
+              setTransferPopupAmount(String(liveDetailOrder.totalAmount));
+              setDetailActionPopup('confirm-transfer');
+            },
+          });
+        }
+
+        dockItems.push({
+          key: 'print-receipt',
+          label: 'ใบเสร็จ',
+          title: 'พิมพ์ใบเสร็จ (เปิด Popup)',
+          tone: 'gold',
+          icon: <Printer className="w-5 h-5 drop-shadow-2xs" />,
+          onClick: () => setReceiptOrder(liveDetailOrder),
+        });
+
+        if (isActiveDetailOrder) {
+          dockItems.push({
+            key: 'cancel-order',
+            label: 'ยกเลิก',
+            title: 'ยกเลิกออเดอร์ (เปิด Popup)',
+            tone: 'rose',
+            icon: <Ban className="w-5 h-5 drop-shadow-2xs" />,
+            onClick: () => {
+              setOrderToCancel(liveDetailOrder);
+              setCancelReasonInput('ลูกค้ายกเลิก / ร้านพิจารณาไม่รับ');
+            },
+          });
+        }
+
+        dockItems.push({
+          key: 'delete-order',
+          label: 'ลบออก',
+          title: 'ลบออเดอร์ถาวร (เปิด Popup)',
+          tone: 'crimson',
+          icon: <Trash2 className="w-5 h-5 drop-shadow-2xs" />,
+          onClick: () => setOrderToDelete(liveDetailOrder),
+        });
+
+        return (
+          <div className="fixed inset-0 z-40 flex items-center justify-center p-2.5 sm:p-4 bg-black/60 backdrop-blur-xs animate-fadeIn text-stone-900">
+            <div className="relative w-full max-w-xl bg-white rounded-3xl shadow-2xl overflow-hidden border border-stone-200 flex max-h-[90vh]">
+              {/* Left Vertical 3D Circular Icon Rail (Collapsible Top-to-Bottom) */}
+              {!isDetailDockCollapsed && (
+                <aside
+                  aria-label="แถบเมนูคำสั่งออเดอร์ 3 มิติ"
+                  className="w-[72px] sm:w-[82px] shrink-0 bg-stone-100/95 border-r border-stone-200/90 flex flex-col items-center py-3 px-1.5 gap-3 overflow-y-auto scrollbar-none"
                 >
-                  <Phone className="w-3.5 h-3.5" />
-                  <span>โทรหาลูกค้า</span>
-                </a>
-              </div>
-            )}
-
-            {/* Customer & Address Detail */}
-            <div className="space-y-2 text-xs">
-              <div className="flex justify-between items-center bg-stone-50 p-3 rounded-2xl border border-stone-100">
-                <div>
-                  <div className="text-stone-500 text-[11px]">ชื่อลูกค้า</div>
-                  <div className="font-bold text-sm text-stone-900">{detailOrder.customerName}</div>
-                </div>
-                <div>
-                  <a
-                    href={`tel:${detailOrder.customerPhone}`}
-                    className="px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 font-bold rounded-xl border border-red-200 transition flex items-center gap-1.5"
+                  {/* Collapse / Hide Rail Button */}
+                  <button
+                    type="button"
+                    onClick={() => setIsDetailDockCollapsed(true)}
+                    aria-label="เก็บซ่อนเมนูด้านซ้าย"
+                    title="เก็บซ่อนเมนูไอคอนด้านซ้าย"
+                    className="group flex flex-col items-center gap-1 shrink-0 cursor-pointer focus-visible:outline-none"
                   >
-                    <Phone className="w-3.5 h-3.5" />
-                    <span>{detailOrder.customerPhone}</span>
-                  </a>
-                </div>
-              </div>
-
-              {/* Delivery / Dining Type */}
-              <div className="flex justify-between items-center bg-stone-50 p-3 rounded-2xl border border-stone-100">
-                <span className="text-stone-600 font-bold">รูปแบบการรับอาหาร:</span>
-                <div>{renderDeliveryTypeBadge(detailOrder.deliveryType, detailOrder.tableNumber)}</div>
-              </div>
-
-              {/* Delivery Address */}
-              <div className="bg-stone-50 p-3 rounded-2xl border border-stone-100 space-y-2">
-                <div className="flex items-start gap-2">
-                  <MapPin className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                  <div className="flex-1">
-                    <div className="font-bold text-stone-800">ที่อยู่จัดส่ง:</div>
-                    <div className="text-stone-600 mt-0.5 leading-relaxed">
-                      {detailOrder.address || '(ลูกค้าไม่ได้ระบุข้อความที่อยู่)'}
-                    </div>
-                  </div>
-                </div>
-
-                {/* GPS with Google Maps Link */}
-                {detailOrder.gps ? (
-                  <div className="pt-2 border-t border-stone-200 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] text-emerald-700 font-medium">
-                      {typeof detailOrder.distanceKm === 'number'
-                        ? `ระยะทาง ${detailOrder.distanceKm} กม. • `
-                        : ''}
-                      พิกัด: {detailOrder.gps.lat.toFixed(5)}, {detailOrder.gps.lng.toFixed(5)}
+                    <span className="w-11 h-11 rounded-full bg-gradient-to-b from-white via-stone-100 to-stone-200 border border-stone-300/90 text-stone-700 flex items-center justify-center shadow-[inset_0_2px_2px_rgba(255,255,255,0.95),inset_0_-2px_3px_rgba(0,0,0,0.08),0_4px_0_#a8a29e,0_6px_12px_rgba(0,0,0,0.12)] group-hover:brightness-105 group-active:translate-y-[3px] group-active:shadow-[inset_0_2px_3px_rgba(0,0,0,0.12),0_1px_0_#a8a29e] transition-all duration-150">
+                      <PanelLeftClose className="w-4.5 h-4.5" />
                     </span>
-                    <a
-                      href={`https://www.google.com/maps?q=${detailOrder.gps.lat},${detailOrder.gps.lng}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold transition flex items-center gap-1"
-                    >
-                      <ExternalLink className="w-3 h-3" />
-                      <span>เปิดแผนที่</span>
-                    </a>
+                    <span className="text-[10px] font-bold text-stone-600 leading-none whitespace-nowrap">
+                      เก็บซ่อน
+                    </span>
+                  </button>
+
+                  <div className="w-9 h-px bg-stone-300/80 shrink-0" />
+
+                  {/* Vertical 3D Circular Action Buttons (Top to Bottom) */}
+                  <div className="flex flex-col items-center gap-3.5 pb-2">
+                    {dockItems.map((action) => (
+                      <button
+                        key={action.key}
+                        type="button"
+                        disabled={action.disabled}
+                        onClick={action.onClick}
+                        title={action.title}
+                        aria-label={action.title}
+                        className="group flex flex-col items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none"
+                      >
+                        <span
+                          className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center transition-all duration-150 group-hover:brightness-105 group-active:translate-y-[3px] ${circleToneClasses[action.tone]}`}
+                        >
+                          {action.icon}
+                        </span>
+                        <span className="text-[10px] font-bold text-stone-700 leading-none text-center whitespace-nowrap max-w-[66px] truncate">
+                          {action.label}
+                        </span>
+                      </button>
+                    ))}
                   </div>
-                ) : (
-                  <div className="text-[11px] text-stone-400 pt-1">
-                    (ไม่มีพิกัด GPS ใช้ที่อยู่ข้อความข้างต้น)
-                  </div>
-                )}
-              </div>
-            </div>
+                </aside>
+              )}
 
-            {/* Out of zone / Rewards banner if applicable */}
-            {((typeof detailOrder.distanceKm === 'number' && detailOrder.distanceKm > 12) || detailOrder.isOutOfDeliveryZone) && (
-              <div className="bg-amber-50 border border-amber-200 p-3 rounded-2xl text-xs text-amber-900 flex items-start gap-2 font-medium">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <div>
-                  <strong>ออเดอร์นี้อยู่นอกเขตบริการ (ระยะทาง {detailOrder.distanceKm ?? '>12'} กม.)</strong>
-                  <p className="text-[11px] text-amber-800 mt-0.5">
-                    ร้านสามารถพิจารณาว่าจะจัดส่งให้เป็นพิเศษ หรือกดปุ่ม <strong>"ยกเลิกออเดอร์"</strong>
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {detailOrder.earnedRewardsNotice && detailOrder.earnedRewardsNotice.length > 0 && (
-              <div className="bg-emerald-50 border border-emerald-200 p-3 rounded-2xl text-xs text-emerald-900 space-y-1">
-                <div className="font-bold flex items-center gap-1.5 text-emerald-800">
-                  <Gift className="w-4 h-4 text-emerald-600" />
-                  <span>สิทธิ์ของฟรีที่ลูกค้าได้รับจากแต้มสะสม:</span>
-                </div>
-                <ul className="list-disc list-inside text-[11px] text-emerald-700 space-y-0.5">
-                  {detailOrder.earnedRewardsNotice.map((r, i) => (
-                    <li key={i}>{r}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {/* Items Breakdown Table */}
-            <div className="space-y-1.5 pt-1">
-              <div className="flex items-center justify-between text-xs font-bold text-stone-800">
-                <span>ตารางรายการเมนู ({detailOrder.items.length} รายการ):</span>
-                <span className="text-[11px] font-semibold text-stone-600 flex items-center gap-1">
-                  <span>สถานะการรับ:</span>
-                  {renderDeliveryTypeBadge(detailOrder.deliveryType)}
-                </span>
-              </div>
-              <div className="bg-stone-50 rounded-2xl border border-stone-200 overflow-hidden">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-stone-100 text-stone-700 font-extrabold text-[11px] border-b border-stone-200">
-                      <th className="py-2 px-3">รายการเมนู</th>
-                      <th className="py-2 px-2 text-center w-14">จำนวน</th>
-                      <th className="py-2 px-2 text-right w-20">ราคา</th>
-                      <th className="py-2 px-3 text-right w-20">รวม</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-stone-200/60">
-                    {detailOrder.items.map((it, idx) => {
-                      const cancelled = isOrderItemCancelled(it);
-                      return (
-                        <tr key={idx} className={cancelled ? 'bg-rose-50/40 text-stone-400' : 'hover:bg-white/60'}>
-                          <td className={`py-2 px-3 font-bold ${cancelled ? 'line-through text-stone-400' : 'text-stone-900'}`}>
-                            {it.name}
-                            {cancelled && (
-                              <span className="ml-1.5 inline-block text-[10px] font-black text-rose-700 bg-rose-100 px-1.5 py-0.2 rounded">
-                                ยกเลิก/ของหมด
-                              </span>
-                            )}
-                          </td>
-                          <td className={`py-2 px-2 text-center font-black ${cancelled ? 'text-rose-400' : 'text-red-600'}`}>
-                            ×{it.quantity}
-                          </td>
-                          <td className={`py-2 px-2 text-right ${cancelled ? 'line-through text-stone-400' : 'text-stone-600'}`}>
-                            {cancelled ? '0 บ.' : `${it.price.toLocaleString()} บ.`}
-                          </td>
-                          <td className={`py-2 px-3 text-right font-bold ${cancelled ? 'line-through text-stone-400' : 'text-stone-900'}`}>
-                            {cancelled ? '0 บ.' : `${(it.price * it.quantity).toLocaleString()} บ.`}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Calculation: Subtotal, Delivery Fee, Total */}
-            <div className="bg-stone-50 p-3 rounded-2xl border border-stone-100 space-y-1.5 text-xs">
-              <div className="flex justify-between text-stone-600">
-                <span>ค่าอาหาร:</span>
-                <span>{detailOrder.subtotal.toLocaleString()} บาท</span>
-              </div>
-              <div className="flex justify-between text-stone-600">
-                <span>ค่าจัดส่ง ({detailOrder.deliveryArea || 'ตามระยะทาง GPS'}):</span>
-                <span>{detailOrder.deliveryFee.toLocaleString()} บาท</span>
-              </div>
-              <div className="flex justify-between text-sm font-black text-red-600 pt-1.5 border-t border-stone-200">
-                <span>ยอดรวมที่ต้องเก็บ:</span>
-                <span className="text-base">{detailOrder.totalAmount.toLocaleString()} บาท</span>
-              </div>
-            </div>
-
-            {/* Action buttons inside detail modal */}
-            <div className="space-y-2 pt-1">
-              {detailOrder.status !== 'เช็คบิล' && detailOrder.status !== 'ยกเลิก' && !detailOrder.isCancelled && (
-                <>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOrderToCancel(detailOrder);
-                        setCancelReasonInput('ลูกค้ายกเลิก / ร้านพิจารณาไม่รับ');
-                      }}
-                      className="py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      <Ban className="w-3.5 h-3.5" />
-                      <span>ยกเลิกออเดอร์</span>
-                    </button>
-
-                    {NEXT_ORDER_STATUS_MAP[detailOrder.status] && (
+              {/* Right Panel: Order Information */}
+              <div className="flex-1 min-w-0 overflow-y-auto p-3.5 sm:p-5 space-y-3.5">
+                {/* Header */}
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-stone-100">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {isDetailDockCollapsed && (
                       <button
                         type="button"
-                        onClick={() =>
-                          NEXT_ORDER_STATUS_MAP[detailOrder.status] === 'เช็คบิล'
-                            ? setCheckBillOrderId(detailOrder.id)
-                            : handleNextStatus(detailOrder, NEXT_ORDER_STATUS_MAP[detailOrder.status]!)
-                        }
-                        disabled={updatingId === detailOrder.id}
-                        className={`py-2.5 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer ${
-                          detailOrder.status === 'รับออเดอร์'
-                            ? 'bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-700 font-extrabold ring-2 ring-emerald-300'
-                            : detailOrder.status === 'ส่งแล้ว'
-                            ? 'bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 font-extrabold'
-                            : 'bg-red-600 hover:bg-red-700'
-                        }`}
+                        onClick={() => setIsDetailDockCollapsed(false)}
+                        aria-label="แสดงเมนูไอคอนด้านซ้าย"
+                        title="เปิดแถบเมนู 3 มิติ"
+                        className="group shrink-0 flex flex-col items-center gap-0.5 cursor-pointer focus-visible:outline-none"
                       >
-                        {updatingId === detailOrder.id ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : detailOrder.status === 'รับออเดอร์' ? (
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                        ) : detailOrder.status === 'ส่งแล้ว' ? (
-                          <Wallet className="w-3.5 h-3.5" />
-                        ) : (
-                          <ChevronRight className="w-3.5 h-3.5" />
-                        )}
-                        <span>
-                          {detailOrder.status === 'รับออเดอร์'
-                            ? '✅ กดรับออเดอร์ (เริ่มทำ)'
-                            : detailOrder.status === 'ส่งแล้ว'
-                            ? '💰 เช็คบิล'
-                            : `เป็น ${NEXT_ORDER_STATUS_MAP[detailOrder.status]}`}
+                        <span className="w-11 h-11 rounded-full bg-gradient-to-b from-red-400 via-red-500 to-red-700 text-white flex items-center justify-center shadow-[inset_0_2px_2px_rgba(255,255,255,0.65),inset_0_-3px_4px_rgba(0,0,0,0.22),0_4px_0_#991b1b,0_6px_12px_rgba(220,38,38,0.28)] group-hover:brightness-105 group-active:translate-y-[2px] group-active:shadow-[inset_0_2px_3px_rgba(0,0,0,0.25),0_1px_0_#991b1b] transition-all duration-150">
+                          <PanelLeftOpen className="w-5 h-5" />
                         </span>
                       </button>
                     )}
+                    <div className="min-w-0">
+                      <h3 className="text-sm sm:text-base font-black text-red-600 truncate">
+                        รายละเอียดออเดอร์ #{liveDetailOrder.orderNumber}
+                      </h3>
+                      <p className="text-[11px] text-stone-500 truncate">
+                        {formatOrderDateTime(liveDetailOrder.createdAt)}
+                        {isDetailDockCollapsed ? ' · แตะไอคอนเพื่อเปิดเมนู' : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDetailActionPopup(null);
+                      setDetailOrder(null);
+                    }}
+                    aria-label="ปิดหน้าต่างรายละเอียด"
+                    className="w-10 h-10 shrink-0 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-500 flex items-center justify-center transition cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* นัดรับอาหาร Highlight Banner */}
+                {liveDetailOrder.deliveryType === 'นัดรับอาหาร' && (
+                  <div className="bg-amber-100 border-2 border-amber-400 p-3 rounded-2xl text-xs text-amber-950 flex items-center justify-between gap-2 shadow-xs animate-fadeIn">
+                    <div className="flex items-center gap-2 font-black min-w-0">
+                      <MapPin className="w-5 h-5 text-amber-800 shrink-0 fill-amber-600" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-black text-amber-950">📍 ออเดอร์นี้เป็น: นัดรับอาหาร</div>
+                        <div className="text-[11px] text-amber-900 font-medium">ลูกค้านัดหมายมารับอาหาร (โทรนัดหมายเพื่อนัดรับ)</div>
+                      </div>
+                    </div>
+                    <a
+                      href={`tel:${liveDetailOrder.customerPhone}`}
+                      className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-stone-950 font-black rounded-xl text-xs flex items-center gap-1 shadow-xs shrink-0"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                      <span>โทร</span>
+                    </a>
+                  </div>
+                )}
+
+                {/* Customer & Address Detail */}
+                <div className="space-y-2 text-xs">
+                  <div className="flex flex-wrap justify-between items-center gap-2 bg-stone-50 p-3 rounded-2xl border border-stone-100">
+                    <div className="min-w-0">
+                      <div className="text-stone-500 text-[11px]">ชื่อลูกค้า</div>
+                      <div className="font-bold text-sm text-stone-900 break-words">{liveDetailOrder.customerName}</div>
+                    </div>
+                    <div>
+                      <a
+                        href={`tel:${liveDetailOrder.customerPhone}`}
+                        className="px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 font-bold rounded-xl border border-red-200 transition flex items-center gap-1.5"
+                      >
+                        <Phone className="w-3.5 h-3.5" />
+                        <span>{liveDetailOrder.customerPhone}</span>
+                      </a>
+                    </div>
                   </div>
 
-                  {/* ปุ่มอัปเดตสถานะรายเมนู, สั่งอาหารเพิ่ม & เช็คบิล */}
-                  <div className="grid grid-cols-3 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setStatusModalOrderId(detailOrder.id)}
-                      className="py-2.5 bg-amber-100 hover:bg-amber-200 text-amber-950 font-black rounded-xl text-xs transition flex items-center justify-center gap-1 cursor-pointer border border-amber-300"
-                    >
-                      <span>⚪ สถานะรายเมนู</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setOrderToAppend(detailOrder)}
-                      className="py-2.5 bg-stone-900 hover:bg-black text-amber-300 font-black rounded-xl text-xs transition flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5 text-amber-400 stroke-[3]" />
-                      <span>สั่งเพิ่ม</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setCheckBillOrderId(detailOrder.id)}
-                      disabled={updatingId === detailOrder.id}
-                      className="py-2.5 bg-teal-600 hover:bg-teal-700 text-white font-black rounded-xl text-xs transition flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      <Wallet className="w-3.5 h-3.5" />
-                      <span>💰 เช็คบิล</span>
-                    </button>
+                  {/* Delivery / Dining Type */}
+                  <div className="flex flex-wrap justify-between items-center gap-2 bg-stone-50 p-3 rounded-2xl border border-stone-100">
+                    <span className="text-stone-600 font-bold">รูปแบบการรับอาหาร:</span>
+                    <div>{renderDeliveryTypeBadge(liveDetailOrder.deliveryType, liveDetailOrder.tableNumber)}</div>
                   </div>
-                </>
-              )}
 
-              {/* ปุ่มพิมพ์ใบเสร็จ */}
-              <button
-                type="button"
-                onClick={() => setReceiptOrder(detailOrder)}
-                className="w-full py-2.5 bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-500 hover:brightness-105 active:scale-98 text-stone-950 font-black rounded-xl text-xs shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer ring-2 ring-amber-200"
-              >
-                <Printer className="w-4 h-4 text-stone-950" />
-                <span>พิมพ์ใบเสร็จ</span>
-              </button>
+                  {/* Delivery Address */}
+                  <div className="bg-stone-50 p-3 rounded-2xl border border-stone-100 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <MapPin className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                      <div className="flex-1 min-w-0">
+                        <div className="font-bold text-stone-800">ที่อยู่จัดส่ง:</div>
+                        <div className="text-stone-600 mt-0.5 leading-relaxed break-words">
+                          {liveDetailOrder.address || '(ลูกค้าไม่ได้ระบุข้อความที่อยู่)'}
+                        </div>
+                      </div>
+                    </div>
 
-              {/* ปุ่มลบออเดอร์นี้ออกจากระบบถาวร */}
-              <button
-                type="button"
-                onClick={() => {
-                  setOrderToDelete(detailOrder);
-                }}
-                className="w-full py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                <span>ลบออเดอร์นี้ออกจากระบบถาวร</span>
-              </button>
+                    {/* GPS with Google Maps Link */}
+                    {liveDetailOrder.gps ? (
+                      <div className="pt-2 border-t border-stone-200 flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-emerald-700 font-medium">
+                          {typeof liveDetailOrder.distanceKm === 'number'
+                            ? `ระยะทาง ${liveDetailOrder.distanceKm} กม. • `
+                            : ''}
+                          พิกัด: {liveDetailOrder.gps.lat.toFixed(5)}, {liveDetailOrder.gps.lng.toFixed(5)}
+                        </span>
+                        <a
+                          href={`https://www.google.com/maps?q=${liveDetailOrder.gps.lat},${liveDetailOrder.gps.lng}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold transition flex items-center gap-1"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>เปิดแผนที่</span>
+                        </a>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-stone-400 pt-1">
+                        (ไม่มีพิกัด GPS ใช้ที่อยู่ข้อความข้างต้น)
+                      </div>
+                    )}
+                  </div>
+                </div>
 
-              <button
-                type="button"
-                onClick={() => setDetailOrder(null)}
-                className="w-full py-2.5 bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-bold rounded-xl transition cursor-pointer"
-              >
-                ปิดหน้าต่าง
-              </button>
+                {/* Out of zone / Rewards banner if applicable */}
+                {((typeof liveDetailOrder.distanceKm === 'number' && liveDetailOrder.distanceKm > 12) || liveDetailOrder.isOutOfDeliveryZone) && (
+                  <div className="bg-amber-50 border border-amber-200 p-3 rounded-2xl text-xs text-amber-900 flex items-start gap-2 font-medium">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <strong>ออเดอร์นี้อยู่นอกเขตบริการ (ระยะทาง {liveDetailOrder.distanceKm ?? '>12'} กม.)</strong>
+                      <p className="text-[11px] text-amber-800 mt-0.5">
+                        ร้านสามารถพิจารณาว่าจะจัดส่งให้เป็นพิเศษ หรือกดไอคอน <strong>"ยกเลิก"</strong> ด้านซ้าย
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {liveDetailOrder.earnedRewardsNotice && liveDetailOrder.earnedRewardsNotice.length > 0 && (
+                  <div className="bg-emerald-50 border border-emerald-200 p-3 rounded-2xl text-xs text-emerald-900 space-y-1">
+                    <div className="font-bold flex items-center gap-1.5 text-emerald-800">
+                      <Gift className="w-4 h-4 text-emerald-600" />
+                      <span>สิทธิ์ของฟรีที่ลูกค้าได้รับจากแต้มสะสม:</span>
+                    </div>
+                    <ul className="list-disc list-inside text-[11px] text-emerald-700 space-y-0.5">
+                      {liveDetailOrder.earnedRewardsNotice.map((r, i) => (
+                        <li key={i}>{r}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* Items Breakdown Table */}
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs font-bold text-stone-800">
+                    <span>ตารางรายการเมนู ({liveDetailOrder.items.length} รายการ):</span>
+                    <span className="text-[11px] font-semibold text-stone-600 flex items-center gap-1">
+                      <span>สถานะ:</span>
+                      <span className="font-black text-stone-900">{liveDetailOrder.status}</span>
+                    </span>
+                  </div>
+                  <div className="bg-stone-50 rounded-2xl border border-stone-200 overflow-hidden">
+                    <table className="w-full text-left text-xs border-collapse table-fixed">
+                      <thead>
+                        <tr className="bg-stone-100 text-stone-700 font-extrabold text-[11px] border-b border-stone-200">
+                          <th className="py-2 px-2.5">รายการเมนู</th>
+                          <th className="py-2 px-1 text-center w-10">จน.</th>
+                          <th className="py-2 px-1.5 text-right w-14">ราคา</th>
+                          <th className="py-2 px-2.5 text-right w-14">รวม</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-stone-200/60">
+                        {liveDetailOrder.items.map((it, idx) => {
+                          const cancelled = isOrderItemCancelled(it);
+                          return (
+                            <tr key={idx} className={cancelled ? 'bg-rose-50/40 text-stone-400' : 'hover:bg-white/60'}>
+                              <td className={`py-2 px-2.5 font-bold break-words ${cancelled ? 'line-through text-stone-400' : 'text-stone-900'}`}>
+                                {it.name}
+                                {cancelled && (
+                                  <span className="ml-1 inline-block text-[10px] font-black text-rose-700 bg-rose-100 px-1 py-0.2 rounded">
+                                    ยกเลิก
+                                  </span>
+                                )}
+                              </td>
+                              <td className={`py-2 px-1 text-center font-black tabular-nums ${cancelled ? 'text-rose-400' : 'text-red-600'}`}>
+                                ×{it.quantity}
+                              </td>
+                              <td className={`py-2 px-1.5 text-right tabular-nums ${cancelled ? 'line-through text-stone-400' : 'text-stone-600'}`}>
+                                {cancelled ? '0' : `${it.price.toLocaleString()}`}
+                              </td>
+                              <td className={`py-2 px-2.5 text-right font-bold tabular-nums ${cancelled ? 'line-through text-stone-400' : 'text-stone-900'}`}>
+                                {cancelled ? '0' : `${(it.price * it.quantity).toLocaleString()}`}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Calculation: Subtotal, Delivery Fee, Total */}
+                <div className="bg-stone-50 p-3 rounded-2xl border border-stone-100 space-y-1.5 text-xs">
+                  <div className="flex justify-between text-stone-600 tabular-nums">
+                    <span>ค่าอาหาร:</span>
+                    <span>{liveDetailOrder.subtotal.toLocaleString()} บาท</span>
+                  </div>
+                  <div className="flex justify-between text-stone-600 tabular-nums">
+                    <span className="truncate pr-2">ค่าจัดส่ง ({liveDetailOrder.deliveryArea || 'ตามระยะทาง GPS'}):</span>
+                    <span className="shrink-0">{liveDetailOrder.deliveryFee.toLocaleString()} บาท</span>
+                  </div>
+                  <div className="flex justify-between text-sm font-black text-red-600 pt-1.5 border-t border-stone-200 tabular-nums">
+                    <span>ยอดรวมที่ต้องเก็บ:</span>
+                    <span className="text-base">{liveDetailOrder.totalAmount.toLocaleString()} บาท</span>
+                  </div>
+                  <div className="flex items-center justify-between pt-1.5 border-t border-stone-200/70">
+                    <span className="text-stone-600 font-bold">การชำระเงิน:</span>
+                    {renderPaymentBadge(liveDetailOrder)}
+                  </div>
+                </div>
+
+                {/* Compact Close Button */}
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDetailActionPopup(null);
+                      setDetailOrder(null);
+                    }}
+                    className="w-full py-2.5 bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-bold rounded-xl transition cursor-pointer"
+                  >
+                    ปิดหน้าต่าง
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
+
+      {/* 8.5 ACTION POPUP MODALS TRIGGERED FROM LEFT 3D CIRCULAR ICON DOCK */}
+      {liveDetailOrder && detailActionPopup === 'advance-status' && NEXT_ORDER_STATUS_MAP[liveDetailOrder.status] && (() => {
+        const targetStatus = NEXT_ORDER_STATUS_MAP[liveDetailOrder.status]!;
+        const currentBadge = STATUS_BADGE_STYLES[liveDetailOrder.status];
+        const targetBadge = STATUS_BADGE_STYLES[targetStatus];
+        return (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs animate-fadeIn text-stone-900">
+            <div className="w-full max-w-sm bg-white rounded-3xl p-5 shadow-2xl border border-stone-200 space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <span
+                    className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 ${
+                      liveDetailOrder.status === 'รับออเดอร์'
+                        ? 'bg-gradient-to-b from-emerald-400 via-emerald-500 to-emerald-700 text-white shadow-[inset_0_2px_2px_rgba(255,255,255,0.65),0_4px_0_#047857]'
+                        : 'bg-gradient-to-b from-rose-400 via-red-500 to-red-700 text-white shadow-[inset_0_2px_2px_rgba(255,255,255,0.6),0_4px_0_#991b1b]'
+                    }`}
+                  >
+                    {liveDetailOrder.status === 'รับออเดอร์' ? (
+                      <CheckCircle2 className="w-6 h-6" />
+                    ) : (
+                      <ChevronRight className="w-6 h-6 stroke-[2.75]" />
+                    )}
+                  </span>
+                  <div>
+                    <h4 className="text-sm font-black text-stone-900">
+                      {liveDetailOrder.status === 'รับออเดอร์'
+                        ? 'ยืนยันกดรับออเดอร์'
+                        : `อัปเดตสถานะเป็น "${targetStatus}"`}
+                    </h4>
+                    <p className="text-xs text-stone-500">
+                      ออเดอร์ #{liveDetailOrder.orderNumber} · {liveDetailOrder.customerName}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDetailActionPopup(null)}
+                  className="p-1.5 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-500 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="bg-stone-50 border border-stone-200 rounded-2xl p-3.5 flex items-center justify-center gap-2.5 text-xs">
+                <span className={`px-2.5 py-1 rounded-lg font-bold border ${currentBadge.bg} ${currentBadge.text} ${currentBadge.border}`}>
+                  {currentBadge.label}
+                </span>
+                <ArrowRight className="w-4 h-4 text-stone-400 shrink-0" />
+                <span className={`px-2.5 py-1 rounded-lg font-black border ${targetBadge.bg} ${targetBadge.text} ${targetBadge.border}`}>
+                  {targetBadge.label}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDetailActionPopup(null)}
+                  disabled={updatingId === liveDetailOrder.id}
+                  className="flex-1 py-2.5 bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold rounded-xl transition cursor-pointer"
+                >
+                  ปิดหน้าต่าง
+                </button>
+                <button
+                  type="button"
+                  disabled={updatingId === liveDetailOrder.id}
+                  onClick={async () => {
+                    await handleNextStatus(liveDetailOrder, targetStatus);
+                    setDetailActionPopup(null);
+                  }}
+                  className={`flex-1 py-2.5 text-white text-xs font-black rounded-xl shadow-md transition flex items-center justify-center gap-1.5 cursor-pointer disabled:bg-stone-300 ${
+                    liveDetailOrder.status === 'รับออเดอร์'
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-red-600 hover:bg-red-700'
+                  }`}
+                >
+                  {updatingId === liveDetailOrder.id ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4" />
+                  )}
+                  <span>
+                    {liveDetailOrder.status === 'รับออเดอร์' ? 'กดรับออเดอร์เลย' : `ยืนยันเป็น ${targetStatus}`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {liveDetailOrder && detailActionPopup === 'confirm-transfer' && (() => {
+        const parsedTransfer = Math.max(0, Number(transferPopupAmount) || 0);
+        return (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs animate-fadeIn text-stone-900">
+            <div className="w-full max-w-sm bg-white rounded-3xl p-5 shadow-2xl border border-emerald-200 space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <span className="w-12 h-12 rounded-full bg-gradient-to-b from-emerald-400 via-emerald-500 to-emerald-700 text-white flex items-center justify-center shrink-0 shadow-[inset_0_2px_2px_rgba(255,255,255,0.65),0_4px_0_#047857]">
+                    <Smartphone className="w-6 h-6" />
+                  </span>
+                  <div>
+                    <h4 className="text-sm font-black text-stone-900">
+                      ยืนยันลูกค้าโอนเงินเข้าแล้ว
+                    </h4>
+                    <p className="text-xs text-stone-500">
+                      ออเดอร์ #{liveDetailOrder.orderNumber} · {liveDetailOrder.customerName}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDetailActionPopup(null)}
+                  className="p-1.5 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-500 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 space-y-2.5 text-xs">
+                <label className="block font-bold text-emerald-950">
+                  ระบุยอดเงินที่โอนเข้าบัญชี (บาท):
+                </label>
+                <div className="relative">
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={transferPopupAmount}
+                    onChange={(e) => setTransferPopupAmount(e.target.value)}
+                    className="w-full px-3.5 py-2.5 bg-white border border-emerald-300 rounded-xl text-base font-black text-emerald-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-emerald-700">
+                    บาท
+                  </span>
+                </div>
+                <p className="text-[11px] text-emerald-800 leading-relaxed">
+                  เมื่อกดยืนยัน ระบบจะบันทึกยอดโอนและเล่นเสียงแจ้งเตือน "เงินเข้าแล้ว ยอดโอน {parsedTransfer.toLocaleString()} บาท" ทันที
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDetailActionPopup(null)}
+                  disabled={confirmingTransferId === liveDetailOrder.id}
+                  className="flex-1 py-2.5 bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold rounded-xl transition cursor-pointer"
+                >
+                  ปิดหน้าต่าง
+                </button>
+                <button
+                  type="button"
+                  disabled={confirmingTransferId === liveDetailOrder.id}
+                  onClick={() => handleConfirmTransferPayment(liveDetailOrder, parsedTransfer)}
+                  className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black rounded-xl shadow-md transition flex items-center justify-center gap-1.5 cursor-pointer disabled:bg-stone-300"
+                >
+                  {confirmingTransferId === liveDetailOrder.id ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4" />
+                  )}
+                  <span>ยืนยันยอด ฿{parsedTransfer.toLocaleString()}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* MODAL: Clear Orders History (ล้างประวัติออเดอร์สำหรับเริ่มร้านจริง) */}
       {showClearModal && (
@@ -2353,7 +2764,7 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
 
       {/* MODAL: Delete Single Order Confirmation */}
       {orderToDelete && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 bg-black/60 z-[60] flex items-center justify-center p-4 backdrop-blur-xs">
           <div className="bg-white rounded-3xl max-w-sm w-full p-5 shadow-2xl border border-stone-200 space-y-4 animate-in fade-in zoom-in-95">
             <div className="flex items-center gap-2.5">
               <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">

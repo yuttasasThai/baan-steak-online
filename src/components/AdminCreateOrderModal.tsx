@@ -14,9 +14,11 @@ import {
   Utensils,
   X,
 } from 'lucide-react';
-import { DiningType, MenuItem, RestaurantTable } from '../types';
+import { DiningType, MenuItem, PaymentMethod, RestaurantTable } from '../types';
 import { createOrder, getCategoryPriorityIndex, normalizeMenuImageUrl } from '../services/menuService';
 import { estimateOrderPrepMinutes, resolveMenuPrepTimeMinutes } from '../utils/orderPrepUtils';
+import { getMenuStockStatus } from '../utils/stockUtils';
+import { audioAlert } from '../utils/audioAlert';
 
 interface AdminCreateOrderModalProps {
   isOpen: boolean;
@@ -50,6 +52,8 @@ export const AdminCreateOrderModal: React.FC<AdminCreateOrderModalProps> = ({
 
   // Selected items: menuId -> quantity
   const [selectedItems, setSelectedItems] = useState<Record<string, number>>({});
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('เงินสด');
+  const [isTransferPaidNow, setIsTransferPaidNow] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   React.useEffect(() => {
@@ -74,13 +78,28 @@ export const AdminCreateOrderModal: React.FC<AdminCreateOrderModalProps> = ({
   });
 
   const handleQuantityChange = (menuId: string, delta: number) => {
+    const menu = menus.find((m) => m.id === menuId);
+    const stock = menu ? getMenuStockStatus(menu) : null;
+    if (delta > 0 && stock?.isOutOfStock) {
+      onNotify(`❌ "${menu?.name}" สินค้าหมดแล้ว`, 'error');
+      return;
+    }
+    const current = selectedItems[menuId] || 0;
+    const tentative = current + delta;
+    if (delta > 0 && stock && stock.maxOrderableQty !== null && tentative > stock.maxOrderableQty) {
+      onNotify(`📦 "${menu?.name}" คงเหลือในสต๊อกเพียง ${stock.maxOrderableQty} ที่`, 'error');
+      return;
+    }
     setSelectedItems((prev) => {
-      const current = prev[menuId] || 0;
-      const next = current + delta;
+      const prevQty = prev[menuId] || 0;
+      const next = prevQty + delta;
       if (next <= 0) {
         const copy = { ...prev };
         delete copy[menuId];
         return copy;
+      }
+      if (stock && stock.maxOrderableQty !== null && next > stock.maxOrderableQty) {
+        return { ...prev, [menuId]: stock.maxOrderableQty };
       }
       return { ...prev, [menuId]: next };
     });
@@ -151,6 +170,7 @@ export const AdminCreateOrderModal: React.FC<AdminCreateOrderModalProps> = ({
         prepTimeMinutes: resolveMenuPrepTimeMinutes(it.menuItem, defaultPrepTimeMinutes),
       }));
 
+      const isPaidTransfer = paymentMethod === 'โอนชำระ' && isTransferPaidNow;
       const orderNumber = await createOrder({
         customerName: effectiveName,
         customerPhone: (isDineIn || isTakeaway) ? customerPhone.trim() || '-' : customerPhone.trim(),
@@ -163,13 +183,30 @@ export const AdminCreateOrderModal: React.FC<AdminCreateOrderModalProps> = ({
         deliveryFee: diningType === 'ส่งอาหารที่บ้าน' ? deliveryFee : 0,
         totalAmount,
         estimatedPrepMinutes,
+        paymentMethod,
+        paymentStatus: isPaidTransfer ? 'paid' : 'unpaid',
+        ...(isPaidTransfer ? { transferAmount: totalAmount } : {}),
       });
+
+      if (isPaidTransfer) {
+        audioAlert.playTransferPaymentReceivedAlert({
+          amount: totalAmount,
+          order: {
+            orderNumber,
+            customerName: effectiveName,
+            tableNumber: isDineIn ? Number(tableNumber) || 1 : undefined,
+            deliveryType: diningType,
+          },
+          dedupKey: `pos_${orderNumber}_${totalAmount}`,
+        });
+      }
 
       onNotify(`✅ คีย์ออเดอร์ใหม่ #${orderNumber} เรียบร้อยแล้ว`, 'success');
       onClose();
     } catch (err) {
       console.error('Create order error:', err);
-      onNotify('เกิดข้อผิดพลาดในการสร้างออเดอร์', 'error');
+      const errMsg = err instanceof Error && err.message ? err.message : 'เกิดข้อผิดพลาดในการสร้างออเดอร์';
+      onNotify(errMsg, 'error');
     } finally {
       setIsSubmitting(false);
     }
@@ -407,11 +444,15 @@ export const AdminCreateOrderModal: React.FC<AdminCreateOrderModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto p-1 bg-stone-50/50 rounded-2xl border border-stone-200">
               {filteredMenus.map((m) => {
                 const count = selectedItems[m.id] || 0;
+                const stock = getMenuStockStatus(m);
+                const reachedMax = stock.maxOrderableQty !== null && count >= stock.maxOrderableQty;
                 return (
                   <div
                     key={m.id}
                     className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 transition ${
-                      count > 0
+                      stock.isOutOfStock
+                        ? 'bg-stone-100 border-stone-200 opacity-65'
+                        : count > 0
                         ? 'bg-red-50/80 border-red-300 ring-1 ring-red-300'
                         : 'bg-white border-stone-200'
                     }`}
@@ -420,16 +461,33 @@ export const AdminCreateOrderModal: React.FC<AdminCreateOrderModalProps> = ({
                       <img
                         src={normalizeMenuImageUrl(m.imageUrl, m.name)}
                         alt={m.name}
-                        className="w-10 h-10 rounded-lg object-cover bg-stone-100 shrink-0"
+                        className={`w-10 h-10 rounded-lg object-cover bg-stone-100 shrink-0 ${stock.isOutOfStock ? 'grayscale' : ''}`}
                       />
                       <div className="min-w-0">
                         <div className="text-xs font-bold text-stone-900 truncate">{m.name}</div>
-                        <div className="text-[11px] font-extrabold text-red-600">฿{m.price}</div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[11px] font-extrabold text-red-600">฿{m.price}</span>
+                          {(stock.isTracked || stock.isOutOfStock) && (
+                            <span
+                              className={`px-1.5 py-0.2 rounded text-[9.5px] font-bold ${
+                                stock.isOutOfStock
+                                  ? 'bg-rose-100 text-rose-700'
+                                  : 'bg-amber-100 text-amber-900'
+                              }`}
+                            >
+                              {stock.label}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {count > 0 ? (
+                      {stock.isOutOfStock ? (
+                        <span className="px-2 py-1 rounded-lg bg-rose-100 text-rose-700 text-[10px] font-black">
+                          หมด
+                        </span>
+                      ) : count > 0 ? (
                         <>
                           <button
                             type="button"
@@ -443,8 +501,9 @@ export const AdminCreateOrderModal: React.FC<AdminCreateOrderModalProps> = ({
                           </span>
                           <button
                             type="button"
+                            disabled={reachedMax}
                             onClick={() => handleQuantityChange(m.id, 1)}
-                            className="w-6 h-6 rounded-lg bg-red-600 hover:bg-red-700 text-white flex items-center justify-center cursor-pointer"
+                            className="w-6 h-6 rounded-lg bg-red-600 hover:bg-red-700 disabled:bg-stone-300 text-white flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
                           >
                             <Plus className="w-3 h-3" />
                           </button>
@@ -501,6 +560,47 @@ export const AdminCreateOrderModal: React.FC<AdminCreateOrderModalProps> = ({
               <div className="flex justify-between text-sm font-black text-red-700 pt-1 border-t border-amber-200">
                 <span>ยอดสุทธิทั้งหมด:</span>
                 <span>฿{totalAmount.toLocaleString()}</span>
+              </div>
+
+              <div className="pt-2 border-t border-amber-200 space-y-2">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaymentMethod('เงินสด');
+                      setIsTransferPaidNow(false);
+                    }}
+                    className={`py-1.5 px-2.5 rounded-xl text-xs font-bold border cursor-pointer transition ${
+                      paymentMethod === 'เงินสด'
+                        ? 'bg-stone-900 text-white border-stone-900'
+                        : 'bg-white text-stone-700 border-stone-200'
+                    }`}
+                  >
+                    💵 เงินสด / จ่ายทีหลัง
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('โอนชำระ')}
+                    className={`py-1.5 px-2.5 rounded-xl text-xs font-bold border cursor-pointer transition ${
+                      paymentMethod === 'โอนชำระ'
+                        ? 'bg-emerald-600 text-white border-emerald-700'
+                        : 'bg-white text-stone-700 border-stone-200'
+                    }`}
+                  >
+                    📲 โอนชำระ
+                  </button>
+                </div>
+                {paymentMethod === 'โอนชำระ' && (
+                  <label className="flex items-center gap-2 text-xs font-bold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl px-2.5 py-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isTransferPaidNow}
+                      onChange={(e) => setIsTransferPaidNow(e.target.checked)}
+                      className="w-4 h-4 accent-emerald-600"
+                    />
+                    <span>✅ ลูกค้าโอนชำระ ฿{totalAmount.toLocaleString()} เข้าแล้วตอนนี้</span>
+                  </label>
+                )}
               </div>
             </div>
           )}

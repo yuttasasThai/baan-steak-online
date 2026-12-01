@@ -14,6 +14,7 @@ import {
 import { MenuItem, Order } from '../types';
 import { appendItemsToOrder, getCategoryPriorityIndex, normalizeMenuImageUrl } from '../services/menuService';
 import { resolveMenuPrepTimeMinutes } from '../utils/orderPrepUtils';
+import { getMenuStockStatus } from '../utils/stockUtils';
 
 interface CustomerAppendOrderModalProps {
   isOpen: boolean;
@@ -45,7 +46,7 @@ export const CustomerAppendOrderModal: React.FC<CustomerAppendOrderModalProps> =
     .filter(Boolean)
     .sort((a, b) => getCategoryPriorityIndex(a) - getCategoryPriorityIndex(b));
 
-  const availableMenus = menus.filter((m) => m.isPublished && m.isAvailable);
+  const availableMenus = menus.filter((m) => m.isPublished && !getMenuStockStatus(m).isOutOfStock);
 
   const filteredMenus = availableMenus.filter((m) => {
     const matchCat = selectedCategory === 'ทั้งหมด' || m.category === selectedCategory;
@@ -56,13 +57,28 @@ export const CustomerAppendOrderModal: React.FC<CustomerAppendOrderModalProps> =
   });
 
   const handleQuantityChange = (menuId: string, delta: number) => {
+    const menu = menus.find((m) => m.id === menuId);
+    const stock = menu ? getMenuStockStatus(menu) : null;
+    if (delta > 0 && stock?.isOutOfStock) {
+      onNotify(`ขออภัย "${menu?.name}" สินค้าหมดแล้ว`, 'error');
+      return;
+    }
+    const current = selectedItems[menuId] || 0;
+    const tentative = current + delta;
+    if (delta > 0 && stock && stock.maxOrderableQty !== null && tentative > stock.maxOrderableQty) {
+      onNotify(`"${menu?.name}" คงเหลือในสต๊อกเพียง ${stock.maxOrderableQty} ที่`, 'error');
+      return;
+    }
     setSelectedItems((prev) => {
-      const current = prev[menuId] || 0;
-      const next = current + delta;
+      const prevQty = prev[menuId] || 0;
+      const next = prevQty + delta;
       if (next <= 0) {
         const copy = { ...prev };
         delete copy[menuId];
         return copy;
+      }
+      if (stock && stock.maxOrderableQty !== null && next > stock.maxOrderableQty) {
+        return { ...prev, [menuId]: stock.maxOrderableQty };
       }
       return { ...prev, [menuId]: next };
     });
@@ -107,7 +123,8 @@ export const CustomerAppendOrderModal: React.FC<CustomerAppendOrderModalProps> =
       onClose();
     } catch (err) {
       console.error('Customer append error:', err);
-      onNotify('เกิดข้อผิดพลาดในการสั่งอาหารเพิ่ม กรุณาลองใหม่อีกครั้ง', 'error');
+      const errMsg = err instanceof Error && err.message ? err.message : 'เกิดข้อผิดพลาดในการสั่งอาหารเพิ่ม กรุณาลองใหม่อีกครั้ง';
+      onNotify(errMsg, 'error');
     } finally {
       setIsSubmitting(false);
     }
@@ -189,6 +206,8 @@ export const CustomerAppendOrderModal: React.FC<CustomerAppendOrderModalProps> =
           <div className="grid grid-cols-1 gap-2 max-h-56 overflow-y-auto p-1 bg-stone-50 rounded-2xl border border-stone-200">
             {filteredMenus.map((m) => {
               const count = selectedItems[m.id] || 0;
+              const stock = getMenuStockStatus(m);
+              const reachedMax = stock.maxOrderableQty !== null && count >= stock.maxOrderableQty;
               return (
                 <div
                   key={m.id}
@@ -226,6 +245,11 @@ export const CustomerAppendOrderModal: React.FC<CustomerAppendOrderModalProps> =
                           <Clock className="w-2.5 h-2.5" />
                           <span>~{resolveMenuPrepTimeMinutes(m, defaultPrepTimeMinutes)} น.</span>
                         </span>
+                        {stock.isTracked && (
+                          <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 text-[9.5px] font-bold">
+                            {stock.label}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -245,8 +269,9 @@ export const CustomerAppendOrderModal: React.FC<CustomerAppendOrderModalProps> =
                         </span>
                         <button
                           type="button"
+                          disabled={reachedMax}
                           onClick={() => handleQuantityChange(m.id, 1)}
-                          className="w-6 h-6 rounded-lg bg-red-600 hover:bg-red-700 text-white flex items-center justify-center cursor-pointer"
+                          className="w-6 h-6 rounded-lg bg-red-600 hover:bg-red-700 disabled:bg-stone-300 text-white flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
                         >
                           <Plus className="w-3 h-3" />
                         </button>
@@ -254,8 +279,9 @@ export const CustomerAppendOrderModal: React.FC<CustomerAppendOrderModalProps> =
                     ) : (
                       <button
                         type="button"
+                        disabled={stock.isOutOfStock}
                         onClick={() => handleQuantityChange(m.id, 1)}
-                        className="px-2.5 py-1 bg-stone-100 hover:bg-red-600 hover:text-white text-stone-700 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1"
+                        className="px-2.5 py-1 bg-stone-100 hover:bg-red-600 hover:text-white disabled:opacity-50 text-stone-700 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1"
                       >
                         <Plus className="w-3 h-3" />
                         <span>เพิ่ม</span>
@@ -383,11 +409,16 @@ export const CustomerAppendOrderModal: React.FC<CustomerAppendOrderModalProps> =
               </div>
               <button
                 type="button"
+                disabled={(() => {
+                  const zStock = getMenuStockStatus(zoomedMenu);
+                  const zCount = selectedItems[zoomedMenu.id] || 0;
+                  return zStock.isOutOfStock || (zStock.maxOrderableQty !== null && zCount >= zStock.maxOrderableQty);
+                })()}
                 onClick={() => {
                   handleQuantityChange(zoomedMenu.id, 1);
                   setZoomedMenu(null);
                 }}
-                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-extrabold flex items-center gap-1 cursor-pointer shrink-0"
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 disabled:bg-stone-300 text-white rounded-xl text-xs font-extrabold flex items-center gap-1 cursor-pointer shrink-0"
               >
                 <Plus className="w-3.5 h-3.5 stroke-[3]" />
                 <span>เพิ่มรายการนี้</span>
