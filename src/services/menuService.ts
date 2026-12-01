@@ -56,6 +56,7 @@ export const DEFAULT_SHOP_SETTINGS: ShopSettings = {
   bankName: '',
   bankAccountNumber: '',
   bankAccountName: '',
+  paymentGatewayMode: 'auto',
 };
 
 export const SHOP_INFO = {
@@ -166,6 +167,10 @@ export function subscribeShopSettings(
           bankName: typeof data.bankName === 'string' ? data.bankName : '',
           bankAccountNumber: typeof data.bankAccountNumber === 'string' ? data.bankAccountNumber : '',
           bankAccountName: typeof data.bankAccountName === 'string' ? data.bankAccountName : '',
+          paymentGatewayMode:
+            data.paymentGatewayMode === 'omise_promptpay' || data.paymentGatewayMode === 'promptpay_qr'
+              ? data.paymentGatewayMode
+              : 'auto',
         });
       } else {
         onUpdate(DEFAULT_SHOP_SETTINGS);
@@ -1090,6 +1095,16 @@ export function subscribeOrders(
           transferReportedAt:
             typeof data.transferReportedAt === 'string' ? data.transferReportedAt : undefined,
           paidAt: typeof data.paidAt === 'string' ? data.paidAt : undefined,
+          paymentGateway:
+            data.paymentGateway === 'omise_promptpay' ||
+            data.paymentGateway === 'promptpay_qr' ||
+            data.paymentGateway === 'slip_verify' ||
+            data.paymentGateway === 'manual'
+              ? data.paymentGateway
+              : undefined,
+          paymentChargeId: typeof data.paymentChargeId === 'string' ? data.paymentChargeId : undefined,
+          paymentRef: typeof data.paymentRef === 'string' ? data.paymentRef : undefined,
+          paymentQrPayload: typeof data.paymentQrPayload === 'string' ? data.paymentQrPayload : undefined,
         });
       });
       onUpdate(orders);
@@ -1412,11 +1427,40 @@ export async function createOrder(data: {
   }
 }
 
-// Confirm / report transfer payment (Customer "แจ้งโอนชำระแล้ว" or Admin quick confirm)
+// Save generated Payment Gateway QR / Charge metadata onto an order
+export async function attachOrderPaymentSession(
+  orderId: string,
+  meta: {
+    paymentGateway: 'omise_promptpay' | 'promptpay_qr' | 'slip_verify' | 'manual';
+    paymentChargeId?: string;
+    paymentQrPayload?: string;
+  }
+): Promise<void> {
+  if (!orderId) return;
+  try {
+    const orderRef = doc(db, 'orders', orderId);
+    const payload: Record<string, any> = {
+      paymentGateway: meta.paymentGateway,
+      updatedAt: new Date().toISOString(),
+    };
+    if (meta.paymentChargeId) payload.paymentChargeId = meta.paymentChargeId;
+    if (meta.paymentQrPayload) payload.paymentQrPayload = meta.paymentQrPayload;
+    await updateDoc(orderRef, payload);
+  } catch (err) {
+    console.warn('attachOrderPaymentSession non-fatal warning:', err);
+  }
+}
+
+// Confirm / report transfer payment (Customer, Gateway auto-verify, Slip verify, or Admin confirm)
 export async function confirmOrderTransferPayment(
   order: Order,
   amount?: number,
-  reportedBy: 'customer' | 'admin' = 'customer'
+  reportedBy: 'customer' | 'admin' | 'gateway' = 'customer',
+  gatewayMeta?: {
+    paymentGateway?: 'omise_promptpay' | 'promptpay_qr' | 'slip_verify' | 'manual';
+    paymentChargeId?: string;
+    paymentRef?: string;
+  }
 ): Promise<{ transferAmount: number; paidAt: string; transferReportedAt: string }> {
   const normStatus = normalizeOrderStatus(order.status);
   if (order.isCancelled || normStatus === 'ยกเลิก') {
@@ -1430,7 +1474,7 @@ export async function confirmOrderTransferPayment(
   const orderRef = doc(db, 'orders', order.id);
 
   try {
-    await updateDoc(orderRef, {
+    const updatePayload: Record<string, any> = {
       paymentMethod: 'โอนชำระ' as PaymentMethod,
       paymentStatus: 'paid' as PaymentStatus,
       transferAmount: safeAmount,
@@ -1438,7 +1482,12 @@ export async function confirmOrderTransferPayment(
       paidAt: order.paidAt || nowIso,
       transferReportedBy: reportedBy,
       updatedAt: nowIso,
-    });
+    };
+    if (gatewayMeta?.paymentGateway) updatePayload.paymentGateway = gatewayMeta.paymentGateway;
+    if (gatewayMeta?.paymentChargeId) updatePayload.paymentChargeId = gatewayMeta.paymentChargeId;
+    if (gatewayMeta?.paymentRef) updatePayload.paymentRef = gatewayMeta.paymentRef;
+
+    await updateDoc(orderRef, updatePayload);
     return {
       transferAmount: safeAmount,
       paidAt: order.paidAt || nowIso,
