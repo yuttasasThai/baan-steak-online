@@ -6,10 +6,13 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
+  Clock,
   Edit3,
   Layers,
   Loader2,
   Lock,
+  Minus,
+  Package,
   Plus,
   RefreshCw,
   Search,
@@ -22,21 +25,30 @@ import {
 import { CategoryItem, MenuItem, Order, ShopSettings } from '../types';
 import { compressImageFile } from '../utils/imageCompressor';
 import {
+  isOrderItemCancelled,
+  resolveMenuPrepTimeMinutes,
+} from '../utils/orderPrepUtils';
+import {
+  addCategory,
   addMenuItem,
   cleanupLegacyAutoSeededMenus,
   deleteMenuItem,
   initializeBaanSteakMenu,
+  isSpaghettiMenuName,
+  mergeCategoriesWithMenus,
   normalizeMenuImageUrl,
+  reclassifySpaghettiMenus,
   reorderMenuItem,
   reorderMenusByCategoryAndPrice,
   SHOP_INFO,
-  sortCategories,
   sortMenus,
   toggleMenuItemAvailability,
   toggleMenuItemPublish,
   updateMenuItem,
+  updateMenuStock,
   updateShopSettings,
 } from '../services/menuService';
+import { getMenuStockStatus, normalizeStockCount } from '../utils/stockUtils';
 import { CategoryManagerModal } from './CategoryManagerModal';
 import { MenuFormModal } from './MenuFormModal';
 import { AdminLinkManagerModal } from './AdminLinkManagerModal';
@@ -75,9 +87,13 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
   const [isLinkModalOpen, setIsLinkModalOpen] = useState(false);
   const [linkModalTab, setLinkModalTab] = useState<'admin' | 'user'>('user');
 
-  // Quick inline edit for price
+  // Quick inline edit for price & stock
   const [inlinePriceId, setInlinePriceId] = useState<string | null>(null);
   const [inlinePriceVal, setInlinePriceVal] = useState<string>('');
+  const [inlineStockId, setInlineStockId] = useState<string | null>(null);
+  const [inlineStockVal, setInlineStockVal] = useState<string>('');
+  const [updatingStockId, setUpdatingStockId] = useState<string | null>(null);
+  const [stockFilter, setStockFilter] = useState<'all' | 'tracked' | 'low_or_out'>('all');
 
   // Quick photo upload from phone/camera
   const [quickPhotoMenu, setQuickPhotoMenu] = useState<MenuItem | null>(null);
@@ -127,12 +143,18 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
   };
 
   const [isReordering, setIsReordering] = useState(false);
+  const [togglingAvailId, setTogglingAvailId] = useState<string | null>(null);
+  const [isSeparatingSpaghetti, setIsSeparatingSpaghetti] = useState(false);
 
-  // Sort categories (สเต็ก -> สลัด -> ของทานเล่น -> เครื่องดื่ม)
+  // Sort categories (สเต็ก -> สปาเก็ตตี้ -> สลัด -> ของทานเล่น -> เครื่องดื่ม)
   // and menus by category then price ascending (ราคาน้อยอยู่บน -> ราคาแพงอยู่ล่าง)
-  const sortedCategories = sortCategories(categories);
+  const sortedCategories = mergeCategoriesWithMenus(categories, menus);
   const sortedMenus = sortMenus(menus, sortedCategories);
   const autoSeededMockDrinks = sortedMenus.filter((m) => /^menu_drink_\d+$/.test(m.id));
+  const hasSpaghettiCategory = categories.some((c) => c.name.trim() === 'สปาเก็ตตี้');
+  const uncategorizedSpaghettiMenus = sortedMenus.filter(
+    (m) => isSpaghettiMenuName(m.name) && m.category.trim() !== 'สปาเก็ตตี้'
+  );
 
   // Weekly Recommended Menus Calculation & Handlers
   const isManualRecommended = settings?.recommendedMenuMode === 'manual';
@@ -152,6 +174,7 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
     for (const ord of sourceOrders) {
       if (!Array.isArray(ord.items)) continue;
       for (const it of ord.items) {
+        if (isOrderItemCancelled(it)) continue;
         const q = Number(it.quantity) || 1;
         if (it.menuId) qtyByMenuId[it.menuId] = (qtyByMenuId[it.menuId] || 0) + q;
         if (it.name) qtyByName[it.name] = (qtyByName[it.name] || 0) + q;
@@ -264,12 +287,24 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
     onNotify('ซ่อน/ล้างรายการเมนูแนะนำประจำสัปดาห์แล้ว (สามารถเพิ่มใหม่ได้ทุกเมื่อ)', 'info');
   };
 
+  const trackedStockMenus = sortedMenus.filter((m) => Boolean(m.trackStock));
+  const lowOrOutStockMenus = sortedMenus.filter((m) => {
+    const status = getMenuStockStatus(m);
+    return !m.isAvailable || (status.isTracked && (status.stockCount ?? 0) <= 5);
+  });
+
   const filteredMenus = sortedMenus.filter((m) => {
     const matchSearch =
       m.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (m.description && m.description.toLowerCase().includes(searchQuery.toLowerCase()));
     const matchCat = selectedCategory === 'ทั้งหมด' || m.category === selectedCategory;
-    return matchSearch && matchCat;
+    if (!matchSearch || !matchCat) return false;
+    if (stockFilter === 'tracked') return Boolean(m.trackStock);
+    if (stockFilter === 'low_or_out') {
+      const status = getMenuStockStatus(m);
+      return !m.isAvailable || (status.isTracked && (status.stockCount ?? 0) <= 5);
+    }
+    return true;
   });
 
   const handleAutoReorder = async () => {
@@ -285,8 +320,88 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
     }
   };
 
-  const handleToggleAvail = async (item: MenuItem) => {
+  const handleAdjustStock = async (item: MenuItem, delta: number) => {
+    if (updatingStockId === item.id) return;
+    const current = item.trackStock ? normalizeStockCount(item.stockCount) : Math.max(0, normalizeStockCount(item.stockCount ?? 10));
+    const nextQty = Math.max(0, current + delta);
     try {
+      setUpdatingStockId(item.id);
+      await updateMenuStock(item.id, nextQty, true);
+      if (nextQty === 0) {
+        onNotify(`📦 "${item.name}" สต๊อกหมด (0 ที่) — ปิดการขายอัตโนมัติแล้ว`, 'info');
+      } else {
+        onNotify(`📦 อัปเดตสต๊อก "${item.name}" เหลือ ${nextQty} ที่ (พร้อมขาย)`, 'success');
+      }
+    } catch (err) {
+      console.error('Update stock error:', err);
+      onNotify(`ไม่สามารถอัปเดตสต๊อก "${item.name}" ได้`, 'error');
+    } finally {
+      setUpdatingStockId((prev) => (prev === item.id ? null : prev));
+    }
+  };
+
+  const handleSaveInlineStock = async (item: MenuItem) => {
+    if (updatingStockId === item.id) return;
+    const parsed = Math.max(0, Math.floor(Number(inlineStockVal)));
+    if (isNaN(parsed)) {
+      setInlineStockId(null);
+      return;
+    }
+    try {
+      setUpdatingStockId(item.id);
+      await updateMenuStock(item.id, parsed, true);
+      if (parsed === 0) {
+        onNotify(`📦 "${item.name}" ตั้งสต๊อกเป็น 0 ที่ — ปิดการขายอัตโนมัติแล้ว`, 'info');
+      } else {
+        onNotify(`📦 อัปเดตสต๊อก "${item.name}" เป็น ${parsed} ที่ (พร้อมขาย)`, 'success');
+      }
+    } catch (err) {
+      console.error('Save inline stock error:', err);
+      onNotify(`ไม่สามารถบันทึกสต๊อก "${item.name}" ได้`, 'error');
+    } finally {
+      setUpdatingStockId((prev) => (prev === item.id ? null : prev));
+      setInlineStockId(null);
+    }
+  };
+
+  const handleToggleTrackStock = async (item: MenuItem) => {
+    if (updatingStockId === item.id) return;
+    try {
+      setUpdatingStockId(item.id);
+      if (item.trackStock) {
+        await updateMenuItem(item.id, { trackStock: false });
+        onNotify(`ยกเลิกการจำกัดสต๊อก "${item.name}" แล้ว (ขายได้ไม่จำกัด)`, 'info');
+      } else {
+        const defaultCount =
+          typeof item.stockCount === 'number' && !isNaN(item.stockCount)
+            ? Math.max(0, Math.floor(item.stockCount))
+            : item.isAvailable
+            ? 10
+            : 0;
+        await updateMenuStock(item.id, defaultCount, true);
+        onNotify(`📦 เปิดตัดสต๊อกอัตโนมัติ "${item.name}" (คงเหลือ ${defaultCount} ที่)`, 'success');
+      }
+    } catch (err) {
+      console.error('Toggle trackStock error:', err);
+      onNotify(`ไม่สามารถตั้งค่าสต๊อก "${item.name}" ได้`, 'error');
+    } finally {
+      setUpdatingStockId((prev) => (prev === item.id ? null : prev));
+    }
+  };
+
+  const handleToggleAvail = async (item: MenuItem) => {
+    if (togglingAvailId === item.id) return;
+    if (item.trackStock && !item.isAvailable && normalizeStockCount(item.stockCount) <= 0) {
+      onNotify(
+        `📦 "${item.name}" ตั้งตัดสต๊อกไว้และคงเหลือ 0 ที่ — กรุณาเพิ่มสต๊อกก่อนเปิดขาย`,
+        'error'
+      );
+      setInlineStockId(item.id);
+      setInlineStockVal('10');
+      return;
+    }
+    try {
+      setTogglingAvailId(item.id);
       const next = await toggleMenuItemAvailability(item.id, item.isAvailable);
       if (next) {
         onNotify(`🟢 "${item.name}" พร้อมขาย (ลูกค้าสามารถสั่งได้)`, 'success');
@@ -297,7 +412,39 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
         );
       }
     } catch (err) {
-      onNotify('ไม่สามารถเปลี่ยนสถานะการขายได้', 'error');
+      console.error('Toggle availability error:', item.id, item.name, err);
+      const rawMsg = err instanceof Error ? err.message : '';
+      onNotify(
+        `ไม่สามารถเปลี่ยนสถานะของ "${item.name}" ได้${rawMsg ? ` (${rawMsg.slice(0, 80)})` : ''}`,
+        'error'
+      );
+    } finally {
+      setTogglingAvailId((prev) => (prev === item.id ? null : prev));
+    }
+  };
+
+  const handleSeparateSpaghettiCategory = async () => {
+    try {
+      setIsSeparatingSpaghetti(true);
+      if (!hasSpaghettiCategory) {
+        await addCategory('สปาเก็ตตี้', 1, 'cat_spaghetti');
+      }
+      const movedCount = await reclassifySpaghettiMenus(
+        uncategorizedSpaghettiMenus.map((m) => m.id)
+      );
+      if (movedCount > 0) {
+        onNotify(
+          `🍝 แยกหมวดหมู่ "สปาเก็ตตี้" และย้าย ${movedCount} เมนูสปาเก็ตตี้เข้าหมวดเรียบร้อยแล้ว`,
+          'success'
+        );
+      } else {
+        onNotify('🍝 เพิ่มหมวดหมู่ "สปาเก็ตตี้" เรียบร้อยแล้ว สามารถเลือกจัดหมวดให้เมนูที่ต้องการได้ทันที', 'success');
+      }
+    } catch (err) {
+      console.error('Separate spaghetti error:', err);
+      onNotify('ไม่สามารถสร้างหมวดหมู่สปาเก็ตตี้ได้', 'error');
+    } finally {
+      setIsSeparatingSpaghetti(false);
     }
   };
 
@@ -363,7 +510,7 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
   const handleConfirmResetToBaanSteakExact = async () => {
     try {
       setIsResetting(true);
-      await initializeBaanSteakMenu(true);
+      await initializeBaanSteakMenu(true, 'CONFIRM_ADMIN_FORCE_RESET');
       setIsResetConfirmOpen(false);
       onNotify('รีเซ็ตเป็นเมนูเริ่มต้นเรียบร้อยแล้ว', 'success');
     } catch (err) {
@@ -472,7 +619,7 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -500,6 +647,40 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Helper Banner for Spaghetti Category Separation */}
+      {(!hasSpaghettiCategory || uncategorizedSpaghettiMenus.length > 0) && (
+        <div className="bg-orange-50 border-2 border-orange-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-orange-950 shadow-xs">
+          <div className="flex items-start gap-2.5">
+            <span className="text-xl shrink-0 leading-none mt-0.5">🍝</span>
+            <div className="text-xs leading-relaxed">
+              <div className="font-extrabold text-orange-950">
+                {!hasSpaghettiCategory
+                  ? 'ยังไม่มีหมวดหมู่ "สปาเก็ตตี้" ในรายการหมวดหมู่หลัก'
+                  : `พบเมนูสปาเก็ตตี้ ${uncategorizedSpaghettiMenus.length} รายการ ที่ยังอยู่ในหมวดอื่น`}
+              </div>
+              <div className="text-orange-800 mt-0.5">
+                {uncategorizedSpaghettiMenus.length > 0
+                  ? `เมนูที่พบ: ${uncategorizedSpaghettiMenus.map((m) => `"${m.name}"`).join(', ')}`
+                  : 'กดปุ่มเพื่อแยกหมวดหมู่ "สปาเก็ตตี้" ให้ลูกค้าเลือกดูเฉพาะเมนูเส้นได้สะดวก'}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleSeparateSpaghettiCategory}
+            disabled={isSeparatingSpaghetti}
+            className="px-3.5 py-2 bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
+          >
+            {isSeparatingSpaghetti && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>
+              {uncategorizedSpaghettiMenus.length > 0
+                ? `🍝 แยกเข้าหมวด "สปาเก็ตตี้" (${uncategorizedSpaghettiMenus.length})`
+                : '🍝 เพิ่มหมวด "สปาเก็ตตี้"'}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Alert Banner when legacy auto-injected mock drinks exist in Firestore */}
       {autoSeededMockDrinks.length > 0 && (
@@ -727,7 +908,7 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
           />
         </div>
 
-        <div className="flex items-center gap-1 overflow-x-auto pb-1 sm:pb-0">
+        <div className="w-full sm:w-auto min-w-0 flex items-center gap-1 overflow-x-auto pb-1 sm:pb-0">
           <button
             onClick={() => setSelectedCategory('ทั้งหมด')}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition ${
@@ -738,19 +919,68 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
           >
             ทั้งหมด ({menus.length})
           </button>
-          {sortedCategories.map((c) => (
-            <button
-              key={c.id}
-              onClick={() => setSelectedCategory(c.name)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition ${
-                selectedCategory === c.name
-                  ? 'bg-red-600 text-white'
-                  : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
-              }`}
-            >
-              {c.name}
-            </button>
-          ))}
+          {sortedCategories.map((c) => {
+            const countInCat = menus.filter((m) => m.category.trim() === c.name.trim()).length;
+            return (
+              <button
+                key={c.id}
+                onClick={() => setSelectedCategory(c.name)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition ${
+                  selectedCategory === c.name
+                    ? 'bg-red-600 text-white'
+                    : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                }`}
+              >
+                {c.name} ({countInCat})
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Stock Quick Filter Strip */}
+      <div className="bg-amber-50/70 rounded-2xl px-3.5 py-2.5 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-1.5 font-bold text-amber-950">
+          <Package className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>ระบบสต๊อกอัตโนมัติ:</span>
+          <span className="text-stone-600 font-medium">
+            คีย์สต๊อกแล้ว {trackedStockMenus.length} เมนู • เหลือน้อย/หมด {lowOrOutStockMenus.length} เมนู
+          </span>
+        </div>
+        <div className="flex items-center gap-1 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setStockFilter('all')}
+            className={`px-2.5 py-1 rounded-lg font-bold text-[11px] cursor-pointer transition ${
+              stockFilter === 'all'
+                ? 'bg-stone-900 text-white'
+                : 'bg-white text-stone-700 border border-stone-200 hover:bg-stone-100'
+            }`}
+          >
+            ทุกสถานะสต๊อก
+          </button>
+          <button
+            type="button"
+            onClick={() => setStockFilter('tracked')}
+            className={`px-2.5 py-1 rounded-lg font-bold text-[11px] cursor-pointer transition ${
+              stockFilter === 'tracked'
+                ? 'bg-amber-600 text-white'
+                : 'bg-white text-amber-900 border border-amber-200 hover:bg-amber-100'
+            }`}
+          >
+            📦 เปิดนับสต๊อก ({trackedStockMenus.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setStockFilter('low_or_out')}
+            className={`px-2.5 py-1 rounded-lg font-bold text-[11px] cursor-pointer transition ${
+              stockFilter === 'low_or_out'
+                ? 'bg-rose-600 text-white'
+                : 'bg-white text-rose-800 border border-rose-200 hover:bg-rose-50'
+            }`}
+          >
+            ⚠️ ใกล้หมด/หมดแล้ว ({lowOrOutStockMenus.length})
+          </button>
         </div>
       </div>
 
@@ -815,11 +1045,28 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
                         <span className="px-2 py-0.5 rounded-md bg-stone-100 text-stone-600 text-[10px] font-bold">
                           {item.category}
                         </span>
+                        <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200 text-[10px] font-bold tabular-nums">
+                          <Clock className="w-2.5 h-2.5 text-sky-600" />
+                          <span>~{resolveMenuPrepTimeMinutes(item, settings?.defaultPrepTimeMinutes)} นาที</span>
+                        </span>
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                           item.isAvailable ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
                         }`}>
                           {item.isAvailable ? '🟢 พร้อมขาย' : '🔴 หมด'}
                         </span>
+                        {item.trackStock && (
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border tabular-nums ${
+                              normalizeStockCount(item.stockCount) === 0
+                                ? 'bg-rose-50 text-rose-700 border-rose-300'
+                                : normalizeStockCount(item.stockCount) <= 5
+                                ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                            }`}
+                          >
+                            📦 เหลือ {normalizeStockCount(item.stockCount)} ที่
+                          </span>
+                        )}
                         {/^menu_drink_\d+$/.test(item.id) && (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
                             ตัวอย่างระบบเดิม
@@ -833,6 +1080,88 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
                         <p className="text-[11px] text-stone-500 line-clamp-1 mt-1">{item.description}</p>
                       )}
                     </div>
+                  </div>
+
+                  {/* Mobile Inline Stock Editor */}
+                  <div className="flex items-center justify-between gap-2 p-2.5 bg-amber-50/70 rounded-xl border border-amber-200 text-xs">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Package className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                      <span className="font-bold text-amber-950 truncate">
+                        {item.trackStock ? 'สต๊อกคงเหลือ' : 'นับสต๊อกอัตโนมัติ'}
+                      </span>
+                    </div>
+                    {item.trackStock ? (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={updatingStockId === item.id || normalizeStockCount(item.stockCount) <= 0}
+                          onClick={() => handleAdjustStock(item, -1)}
+                          className="w-7 h-7 rounded-lg bg-white border border-stone-300 text-stone-700 font-black flex items-center justify-center disabled:opacity-40 cursor-pointer"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        {inlineStockId === item.id ? (
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="number"
+                              min="0"
+                              value={inlineStockVal}
+                              onChange={(e) => setInlineStockVal(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') handleSaveInlineStock(item);
+                                if (e.key === 'Escape') setInlineStockId(null);
+                              }}
+                              className="w-14 px-1.5 py-1 bg-white border border-amber-500 rounded-lg text-center font-black tabular-nums"
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSaveInlineStock(item)}
+                              className="px-2 py-1 bg-amber-600 text-white rounded-lg font-bold"
+                            >
+                              ✓
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInlineStockId(item.id);
+                              setInlineStockVal(String(normalizeStockCount(item.stockCount)));
+                            }}
+                            className="min-w-[44px] px-2 py-1 bg-white border border-amber-300 rounded-lg font-black text-amber-950 text-center tabular-nums cursor-pointer"
+                            title="แตะเพื่อพิมพ์จำนวนสต๊อก"
+                          >
+                            {normalizeStockCount(item.stockCount)}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={updatingStockId === item.id}
+                          onClick={() => handleAdjustStock(item, 1)}
+                          className="w-7 h-7 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-black flex items-center justify-center cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={updatingStockId === item.id}
+                          onClick={() => handleToggleTrackStock(item)}
+                          className="ml-1 px-2 py-1 rounded-lg bg-white border border-stone-300 text-[10px] font-bold text-stone-600 cursor-pointer"
+                        >
+                          ปิดนับ
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={updatingStockId === item.id}
+                        onClick={() => handleToggleTrackStock(item)}
+                        className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-bold text-[11px] cursor-pointer"
+                      >
+                        + เปิดคีย์สต๊อก
+                      </button>
+                    )}
                   </div>
 
                   {/* Primary Edit Buttons for Mobile */}
@@ -862,14 +1191,18 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
                   <div className="flex items-center justify-between gap-1.5 pt-0.5 text-xs">
                     <button
                       type="button"
+                      disabled={togglingAvailId === item.id}
                       onClick={() => handleToggleAvail(item)}
-                      className={`flex-1 py-1.5 px-2 rounded-xl font-bold border transition ${
+                      className={`flex-1 py-1.5 px-2 rounded-xl font-bold border transition flex items-center justify-center gap-1 disabled:opacity-60 cursor-pointer ${
                         item.isAvailable
                           ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
                           : 'bg-rose-50 text-rose-800 border-rose-300'
                       }`}
                     >
-                      {item.isAvailable ? '🟢 พร้อมขาย (แตะเพื่อตั้งเป็นหมด)' : '🔴 หมด (แตะเพื่อตั้งเป็นพร้อมขาย)'}
+                      {togglingAvailId === item.id && <Loader2 className="w-3 h-3 animate-spin" />}
+                      <span>
+                        {item.isAvailable ? '🟢 พร้อมขาย (แตะเพื่อตั้งเป็นหมด)' : '🔴 หมด (แตะเพื่อตั้งเป็นพร้อมขาย)'}
+                      </span>
                     </button>
 
                     <button
@@ -923,6 +1256,7 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
                     <th className="py-3 px-3 min-w-[200px]">ชื่ออาหาร</th>
                     <th className="py-3 px-3">หมวดหมู่</th>
                     <th className="py-3 px-3">ราคา (บาท)</th>
+                    <th className="py-3 px-3 text-center">สต๊อก (ที่)</th>
                     <th className="py-3 px-3 text-center">เปิด/ปิดการขาย</th>
                     <th className="py-3 px-3 text-center">แสดงบนเว็บ</th>
                     <th className="py-3 px-3 text-right">จัดการ</th>
@@ -1000,6 +1334,10 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
                           <div className="min-w-0">
                             <div className="font-bold text-stone-900 text-sm truncate flex items-center gap-1.5">
                               <span>{item.name}</span>
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200 text-[10px] font-bold tabular-nums shrink-0">
+                                <Clock className="w-2.5 h-2.5 text-sky-600" />
+                                <span>~{resolveMenuPrepTimeMinutes(item, settings?.defaultPrepTimeMinutes)} นาที</span>
+                              </span>
                               {/^menu_drink_\d+$/.test(item.id) && (
                                 <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200 shrink-0">
                                   ตัวอย่างระบบเดิม
@@ -1058,17 +1396,107 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
                         )}
                       </td>
 
+                      {/* Stock with inline -1 / edit / +1 */}
+                      <td className="py-3 px-3 text-center">
+                        {item.trackStock ? (
+                          <div className="inline-flex flex-col items-center gap-1">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={updatingStockId === item.id || normalizeStockCount(item.stockCount) <= 0}
+                                onClick={() => handleAdjustStock(item, -1)}
+                                className="w-6 h-6 rounded-md bg-stone-100 hover:bg-stone-200 border border-stone-300 text-stone-700 flex items-center justify-center disabled:opacity-40 cursor-pointer"
+                                title="ลดสต๊อก 1"
+                              >
+                                <Minus className="w-3 h-3" />
+                              </button>
+                              {inlineStockId === item.id ? (
+                                <div className="flex items-center gap-0.5">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    value={inlineStockVal}
+                                    onChange={(e) => setInlineStockVal(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') handleSaveInlineStock(item);
+                                      if (e.key === 'Escape') setInlineStockId(null);
+                                    }}
+                                    className="w-14 px-1 py-0.5 bg-white border border-amber-500 rounded text-xs font-black text-center tabular-nums"
+                                    autoFocus
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveInlineStock(item)}
+                                    className="px-1.5 py-0.5 bg-amber-600 text-white rounded text-[10px] font-bold"
+                                  >
+                                    ✓
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setInlineStockId(item.id);
+                                    setInlineStockVal(String(normalizeStockCount(item.stockCount)));
+                                  }}
+                                  title="คลิกเพื่อพิมพ์แก้ไขจำนวนสต๊อก"
+                                  className={`min-w-[40px] px-2 py-0.5 rounded-md border font-black text-xs tabular-nums cursor-pointer ${
+                                    normalizeStockCount(item.stockCount) === 0
+                                      ? 'bg-rose-50 text-rose-700 border-rose-300'
+                                      : normalizeStockCount(item.stockCount) <= 5
+                                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                      : 'bg-amber-50 text-amber-950 border-amber-200'
+                                  }`}
+                                >
+                                  {normalizeStockCount(item.stockCount)}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={updatingStockId === item.id}
+                                onClick={() => handleAdjustStock(item, 1)}
+                                className="w-6 h-6 rounded-md bg-amber-600 hover:bg-amber-700 text-white flex items-center justify-center cursor-pointer"
+                                title="เพิ่มสต๊อก 1"
+                              >
+                                <Plus className="w-3 h-3" />
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={updatingStockId === item.id}
+                              onClick={() => handleToggleTrackStock(item)}
+                              className="text-[10px] text-stone-400 hover:text-stone-700 underline cursor-pointer"
+                            >
+                              ปิดนับสต๊อก
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={updatingStockId === item.id}
+                            onClick={() => handleToggleTrackStock(item)}
+                            className="px-2 py-1 rounded-lg bg-stone-50 hover:bg-amber-50 border border-stone-200 hover:border-amber-300 text-stone-600 hover:text-amber-900 text-[11px] font-semibold cursor-pointer transition"
+                            title="คลิกเพื่อเปิดคีย์สต๊อกและตัดอัตโนมัติ"
+                          >
+                            ไม่จำกัด (+ตั้งสต๊อก)
+                          </button>
+                        )}
+                      </td>
+
                       {/* Toggle: เปิด/ปิดการขาย */}
                       <td className="py-3 px-3 text-center">
                         <button
+                          type="button"
+                          disabled={togglingAvailId === item.id}
                           onClick={() => handleToggleAvail(item)}
-                          className={`px-3 py-1 rounded-full font-bold text-xs transition ${
+                          className={`px-3 py-1 rounded-full font-bold text-xs transition inline-flex items-center gap-1 disabled:opacity-60 cursor-pointer ${
                             item.isAvailable
                               ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 hover:bg-emerald-200'
                               : 'bg-rose-100 text-rose-800 border border-rose-300 hover:bg-rose-200'
                           }`}
                         >
-                          {item.isAvailable ? '🟢 พร้อมขาย' : '🔴 สินค้าหมด'}
+                          {togglingAvailId === item.id && <Loader2 className="w-3 h-3 animate-spin" />}
+                          <span>{item.isAvailable ? '🟢 พร้อมขาย' : '🔴 สินค้าหมด'}</span>
                         </button>
                       </td>
 
@@ -1229,6 +1657,7 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
         onSubmit={handleFormSubmit}
         initialData={editingItem}
         categories={categories}
+        defaultPrepTimeMinutes={settings?.defaultPrepTimeMinutes}
       />
 
       {/* Category Manager Modal */}

@@ -9,14 +9,17 @@ import {
   X,
 } from 'lucide-react';
 import { MenuItem, Order } from '../types';
-import { appendItemsToOrder, normalizeMenuImageUrl } from '../services/menuService';
+import { appendItemsToOrder, getCategoryPriorityIndex, normalizeMenuImageUrl } from '../services/menuService';
 import { audioAlert } from '../utils/audioAlert';
+import { isOrderItemCancelled, resolveMenuPrepTimeMinutes } from '../utils/orderPrepUtils';
+import { getMenuStockStatus } from '../utils/stockUtils';
 
 interface AdminAppendItemModalProps {
   isOpen: boolean;
   onClose: () => void;
   order: Order | null;
   menus: MenuItem[];
+  defaultPrepTimeMinutes?: number;
   onNotify: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -25,6 +28,7 @@ export const AdminAppendItemModal: React.FC<AdminAppendItemModalProps> = ({
   onClose,
   order,
   menus,
+  defaultPrepTimeMinutes,
   onNotify,
 }) => {
   const [selectedItems, setSelectedItems] = useState<Record<string, number>>({});
@@ -35,7 +39,9 @@ export const AdminAppendItemModal: React.FC<AdminAppendItemModalProps> = ({
 
   if (!isOpen || !order) return null;
 
-  const categories = Array.from(new Set(menus.map((m) => m.category))).filter(Boolean);
+  const categories = Array.from(new Set(menus.map((m) => m.category)))
+    .filter(Boolean)
+    .sort((a, b) => getCategoryPriorityIndex(a) - getCategoryPriorityIndex(b));
 
   const filteredMenus = menus.filter((m) => {
     const matchCat = selectedCategory === 'ทั้งหมด' || m.category === selectedCategory;
@@ -46,13 +52,28 @@ export const AdminAppendItemModal: React.FC<AdminAppendItemModalProps> = ({
   });
 
   const handleQuantityChange = (menuId: string, delta: number) => {
+    const menu = menus.find((m) => m.id === menuId);
+    const stock = menu ? getMenuStockStatus(menu) : null;
+    if (delta > 0 && stock?.isOutOfStock) {
+      onNotify(`❌ "${menu?.name}" สินค้าหมดแล้ว`, 'error');
+      return;
+    }
+    const current = selectedItems[menuId] || 0;
+    const tentative = current + delta;
+    if (delta > 0 && stock && stock.maxOrderableQty !== null && tentative > stock.maxOrderableQty) {
+      onNotify(`📦 "${menu?.name}" คงเหลือในสต๊อกเพียง ${stock.maxOrderableQty} ที่`, 'error');
+      return;
+    }
     setSelectedItems((prev) => {
-      const current = prev[menuId] || 0;
-      const next = current + delta;
+      const prevQty = prev[menuId] || 0;
+      const next = prevQty + delta;
       if (next <= 0) {
         const copy = { ...prev };
         delete copy[menuId];
         return copy;
+      }
+      if (stock && stock.maxOrderableQty !== null && next > stock.maxOrderableQty) {
+        return { ...prev, [menuId]: stock.maxOrderableQty };
       }
       return { ...prev, [menuId]: next };
     });
@@ -83,6 +104,7 @@ export const AdminAppendItemModal: React.FC<AdminAppendItemModalProps> = ({
         name: it.menuItem.name,
         price: it.menuItem.price,
         quantity: it.quantity,
+        prepTimeMinutes: resolveMenuPrepTimeMinutes(it.menuItem, defaultPrepTimeMinutes),
       }));
 
       await appendItemsToOrder(order.id, itemsToAdd, customNote.trim() || 'แอดมินคีย์สั่งเพิ่ม');
@@ -109,7 +131,8 @@ export const AdminAppendItemModal: React.FC<AdminAppendItemModalProps> = ({
       onClose();
     } catch (err) {
       console.error('Append items error:', err);
-      onNotify('เกิดข้อผิดพลาดในการเพิ่มรายการ', 'error');
+      const errMsg = err instanceof Error && err.message ? err.message : 'เกิดข้อผิดพลาดในการเพิ่มรายการ';
+      onNotify(errMsg, 'error');
     } finally {
       setIsSubmitting(false);
     }
@@ -152,12 +175,20 @@ export const AdminAppendItemModal: React.FC<AdminAppendItemModalProps> = ({
               รายการเดิมในออเดอร์ ({order.items?.length || 0} รายการ):
             </span>
             <div className="text-[11px] text-stone-600 space-y-0.5 max-h-20 overflow-y-auto">
-              {order.items?.map((it, idx) => (
-                <div key={idx} className="flex justify-between">
-                  <span>• {it.name} x {it.quantity}</span>
-                  <span className="font-bold">฿{(it.price * it.quantity).toLocaleString()}</span>
-                </div>
-              ))}
+              {order.items?.map((it, idx) => {
+                const cancelled = isOrderItemCancelled(it);
+                return (
+                  <div key={idx} className="flex justify-between gap-2">
+                    <span className={cancelled ? 'line-through text-stone-400' : ''}>
+                      • {it.name} x {it.quantity}
+                      {cancelled ? ' (ยกเลิก/ของหมด)' : ''}
+                    </span>
+                    <span className={`font-bold ${cancelled ? 'text-rose-500' : ''}`}>
+                      {cancelled ? '฿0' : `฿${(it.price * it.quantity).toLocaleString()}`}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
@@ -213,11 +244,15 @@ export const AdminAppendItemModal: React.FC<AdminAppendItemModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto p-1 bg-stone-50/50 rounded-2xl border border-stone-200">
               {filteredMenus.map((m) => {
                 const count = selectedItems[m.id] || 0;
+                const stock = getMenuStockStatus(m);
+                const reachedMax = stock.maxOrderableQty !== null && count >= stock.maxOrderableQty;
                 return (
                   <div
                     key={m.id}
                     className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 transition ${
-                      count > 0
+                      stock.isOutOfStock
+                        ? 'bg-stone-100 border-stone-200 opacity-65'
+                        : count > 0
                         ? 'bg-amber-50/80 border-amber-300 ring-1 ring-amber-300'
                         : 'bg-white border-stone-200'
                     }`}
@@ -226,16 +261,33 @@ export const AdminAppendItemModal: React.FC<AdminAppendItemModalProps> = ({
                       <img
                         src={normalizeMenuImageUrl(m.imageUrl, m.name)}
                         alt={m.name}
-                        className="w-9 h-9 rounded-lg object-cover bg-stone-100 shrink-0"
+                        className={`w-9 h-9 rounded-lg object-cover bg-stone-100 shrink-0 ${stock.isOutOfStock ? 'grayscale' : ''}`}
                       />
                       <div className="min-w-0">
                         <div className="text-xs font-bold text-stone-900 truncate">{m.name}</div>
-                        <div className="text-[11px] font-extrabold text-red-600">฿{m.price}</div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[11px] font-extrabold text-red-600">฿{m.price}</span>
+                          {(stock.isTracked || stock.isOutOfStock) && (
+                            <span
+                              className={`px-1.5 py-0.2 rounded text-[9.5px] font-bold ${
+                                stock.isOutOfStock
+                                  ? 'bg-rose-100 text-rose-700'
+                                  : 'bg-amber-100 text-amber-900'
+                              }`}
+                            >
+                              {stock.label}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {count > 0 ? (
+                      {stock.isOutOfStock ? (
+                        <span className="px-2 py-1 rounded-lg bg-rose-100 text-rose-700 text-[10px] font-black">
+                          หมด
+                        </span>
+                      ) : count > 0 ? (
                         <>
                           <button
                             type="button"
@@ -249,8 +301,9 @@ export const AdminAppendItemModal: React.FC<AdminAppendItemModalProps> = ({
                           </span>
                           <button
                             type="button"
+                            disabled={reachedMax}
                             onClick={() => handleQuantityChange(m.id, 1)}
-                            className="w-6 h-6 rounded-lg bg-amber-500 hover:bg-amber-600 text-stone-950 font-black flex items-center justify-center cursor-pointer"
+                            className="w-6 h-6 rounded-lg bg-amber-500 hover:bg-amber-600 disabled:bg-stone-300 text-stone-950 font-black flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
                           >
                             <Plus className="w-3 h-3" />
                           </button>
