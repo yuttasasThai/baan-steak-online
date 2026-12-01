@@ -13,7 +13,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { CategoryItem, CustomerRecord, DailyExpenseItem, DailyExpenseRecord, DiningType, MenuItem, Order, OrderItem, OrderItemStatus, OrderStatus, RestaurantTable, ShopSettings } from '../types';
+import { CategoryItem, CustomerRecord, DailyExpenseItem, DailyExpenseRecord, DiningType, MenuItem, Order, OrderItem, OrderItemStatus, OrderStatus, PaymentMethod, PaymentStatus, RestaurantTable, ShopSettings } from '../types';
 import { resolveMenuImageUrl, DEFAULT_FALLBACK_IMAGE } from '../utils/menuImages';
 import { sendOrderNotification } from './notificationService';
 import { CURRENT_REVISION } from '../revisionInfo';
@@ -22,6 +22,11 @@ import {
   estimateOrderPrepMinutes,
   isOrderItemCancelled,
 } from '../utils/orderPrepUtils';
+import {
+  aggregateMenuQuantities,
+  computeStockAfterOrder,
+  normalizeStockCount,
+} from '../utils/stockUtils';
 
 export const DEFAULT_SHOP_SETTINGS: ShopSettings = {
   name: 'บ้าน สเต็กออนไลน์',
@@ -47,6 +52,10 @@ export const DEFAULT_SHOP_SETTINGS: ShopSettings = {
   recommendedMenuMode: 'auto',
   recommendedMenuIds: [],
   defaultPrepTimeMinutes: DEFAULT_SHOP_PREP_MINUTES,
+  promptPayNumber: '',
+  bankName: '',
+  bankAccountNumber: '',
+  bankAccountName: '',
 };
 
 export const SHOP_INFO = {
@@ -153,6 +162,10 @@ export function subscribeShopSettings(
             typeof data.defaultPrepTimeMinutes === 'number' && data.defaultPrepTimeMinutes > 0
               ? Math.max(1, Math.min(120, Math.round(data.defaultPrepTimeMinutes)))
               : DEFAULT_SHOP_PREP_MINUTES,
+          promptPayNumber: typeof data.promptPayNumber === 'string' ? data.promptPayNumber : '',
+          bankName: typeof data.bankName === 'string' ? data.bankName : '',
+          bankAccountNumber: typeof data.bankAccountNumber === 'string' ? data.bankAccountNumber : '',
+          bankAccountName: typeof data.bankAccountName === 'string' ? data.bankAccountName : '',
         });
       } else {
         onUpdate(DEFAULT_SHOP_SETTINGS);
@@ -793,6 +806,13 @@ export function subscribeMenus(
             typeof data.prepTimeMinutes === 'number' && data.prepTimeMinutes > 0
               ? Math.max(1, Math.min(180, Math.round(data.prepTimeMinutes)))
               : undefined,
+          trackStock: Boolean(data.trackStock),
+          stockCount:
+            typeof data.stockCount === 'number' && Number.isFinite(data.stockCount)
+              ? normalizeStockCount(data.stockCount)
+              : data.trackStock
+              ? 0
+              : undefined,
           category: data.category || 'สเต็ก',
           imageUrl: normalizeMenuImageUrl(data.imageUrl),
           description: data.description || '',
@@ -1051,6 +1071,25 @@ export function subscribeOrders(
               : Array.isArray(data.items)
               ? data.items.filter((it: OrderItem) => isOrderItemCancelled(it)).length
               : 0,
+          paymentMethod:
+            data.paymentMethod === 'โอนชำระ'
+              ? 'โอนชำระ'
+              : data.paymentMethod === 'เงินสด'
+              ? 'เงินสด'
+              : undefined,
+          paymentStatus:
+            data.paymentStatus === 'paid'
+              ? 'paid'
+              : data.paymentStatus === 'unpaid'
+              ? 'unpaid'
+              : undefined,
+          transferAmount:
+            typeof data.transferAmount === 'number' && Number.isFinite(data.transferAmount)
+              ? data.transferAmount
+              : undefined,
+          transferReportedAt:
+            typeof data.transferReportedAt === 'string' ? data.transferReportedAt : undefined,
+          paidAt: typeof data.paidAt === 'string' ? data.paidAt : undefined,
         });
       });
       onUpdate(orders);
@@ -1103,7 +1142,7 @@ export function subscribeCustomers(
   );
 }
 
-// Create a new order
+// Create a new order with atomic Firestore transaction for stock validation & deduction
 export async function createOrder(data: {
   customerName: string;
   customerPhone: string;
@@ -1119,31 +1158,14 @@ export async function createOrder(data: {
   earnedRewardsNotice?: string[];
   tableNumber?: number | string;
   estimatedPrepMinutes?: number;
+  paymentMethod?: PaymentMethod;
+  paymentStatus?: PaymentStatus;
+  transferAmount?: number;
 }): Promise<string> {
   const orderNumber = `BSO-${Date.now().toString().slice(-6)}`;
   const orderId = `order_${Date.now()}`;
   const orderRef = doc(db, 'orders', orderId);
-
-  let shopDefaultPrep = DEFAULT_SHOP_PREP_MINUTES;
-
-  // Check whether the shop is open in Firestore and read default prep time
-  try {
-    const settingsDocRef = doc(db, 'settings', 'shop');
-    const settingsSnap = await getDoc(settingsDocRef);
-    if (settingsSnap.exists()) {
-      const sData = settingsSnap.data();
-      if (sData.isOpen === false) {
-        throw new Error('ขณะนี้ร้านปิด ยังไม่สามารถสั่งอาหารได้');
-      }
-      if (typeof sData.defaultPrepTimeMinutes === 'number' && sData.defaultPrepTimeMinutes > 0) {
-        shopDefaultPrep = Math.max(1, Math.min(120, Math.round(sData.defaultPrepTimeMinutes)));
-      }
-    }
-  } catch (err: unknown) {
-    if (err instanceof Error && err.message.includes('ขณะนี้ร้านปิด')) {
-      throw err;
-    }
-  }
+  const nowIso = new Date().toISOString();
 
   const isOutOfZone = Boolean(
     typeof data.distanceKm === 'number' && data.distanceKm > 12
@@ -1163,38 +1185,111 @@ export async function createOrder(data: {
     return base;
   });
 
-  const computedPrepMinutes =
-    typeof data.estimatedPrepMinutes === 'number' && data.estimatedPrepMinutes > 0
-      ? Math.max(1, Math.min(180, Math.round(data.estimatedPrepMinutes)))
-      : estimateOrderPrepMinutes(sanitizedItems, [], shopDefaultPrep);
-
-  const payload = {
-    orderNumber,
-    customerName: data.customerName.trim(),
-    customerPhone: data.customerPhone.trim(),
-    address: data.address.trim(),
-    deliveryType: data.deliveryType || 'ส่งอาหารที่บ้าน',
-    tableNumber: data.tableNumber !== undefined ? data.tableNumber : null,
-    gps: data.gps || null,
-    latitude: data.gps ? data.gps.lat : null,
-    longitude: data.gps ? data.gps.lng : null,
-    distanceKm: typeof data.distanceKm === 'number' ? data.distanceKm : null,
-    isOutOfDeliveryZone: isOutOfZone,
-    earnedRewardsNotice: data.earnedRewardsNotice || [],
-    items: sanitizedItems,
-    subtotal: data.subtotal,
-    deliveryArea: data.deliveryArea,
-    deliveryFee: data.deliveryFee,
-    totalAmount: data.totalAmount,
-    estimatedPrepMinutes: computedPrepMinutes,
-    cancelledItemsCount: 0,
-    status: 'รับออเดอร์' as OrderStatus,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  };
+  const qtyByMenuId = aggregateMenuQuantities(sanitizedItems);
+  const uniqueMenuIds = Array.from(qtyByMenuId.keys());
 
   try {
-    await setDoc(orderRef, payload);
+    const payloadToWrite = await runTransaction(db, async (tx) => {
+      const settingsDocRef = doc(db, 'settings', 'shop');
+      const settingsSnap = await tx.get(settingsDocRef);
+
+      let shopDefaultPrep = DEFAULT_SHOP_PREP_MINUTES;
+      if (settingsSnap.exists()) {
+        const sData = settingsSnap.data();
+        if (sData.isOpen === false) {
+          throw new Error('ขณะนี้ร้านปิด ยังไม่สามารถสั่งอาหารได้');
+        }
+        if (typeof sData.defaultPrepTimeMinutes === 'number' && sData.defaultPrepTimeMinutes > 0) {
+          shopDefaultPrep = Math.max(1, Math.min(120, Math.round(sData.defaultPrepTimeMinutes)));
+        }
+      }
+
+      // Read all unique menu docs BEFORE any writes inside the transaction
+      const menuSnaps = await Promise.all(
+        uniqueMenuIds.map((menuId) => tx.get(doc(db, 'menus', menuId)))
+      );
+
+      const menuUpdates: Array<{
+        ref: ReturnType<typeof doc>;
+        data: Record<string, any>;
+      }> = [];
+
+      menuSnaps.forEach((snap, idx) => {
+        const menuId = uniqueMenuIds[idx];
+        const requestedQty = qtyByMenuId.get(menuId) || 0;
+        if (!snap.exists()) return;
+        const mData = snap.data();
+        const calc = computeStockAfterOrder(
+          {
+            name: String(mData.name || menuId),
+            isAvailable: mData.isAvailable !== false,
+            trackStock: Boolean(mData.trackStock),
+            stockCount: typeof mData.stockCount === 'number' ? mData.stockCount : 0,
+          },
+          requestedQty
+        );
+        if (calc.shouldUpdate) {
+          menuUpdates.push({
+            ref: doc(db, 'menus', menuId),
+            data: {
+              stockCount: calc.nextStockCount,
+              isAvailable: calc.nextIsAvailable,
+              updatedAt: nowIso,
+              updatedBy: calc.autoClosed ? 'system-stock-auto-close' : 'system-stock-deduct',
+            },
+          });
+        }
+      });
+
+      const computedPrepMinutes =
+        typeof data.estimatedPrepMinutes === 'number' && data.estimatedPrepMinutes > 0
+          ? Math.max(1, Math.min(180, Math.round(data.estimatedPrepMinutes)))
+          : estimateOrderPrepMinutes(sanitizedItems, [], shopDefaultPrep);
+
+      const paymentMethod: PaymentMethod = data.paymentMethod === 'โอนชำระ' ? 'โอนชำระ' : 'เงินสด';
+      const paymentStatus: PaymentStatus = data.paymentStatus === 'paid' ? 'paid' : 'unpaid';
+      const transferAmount =
+        paymentMethod === 'โอนชำระ' && paymentStatus === 'paid'
+          ? Math.max(0, Number(data.transferAmount ?? data.totalAmount) || 0)
+          : undefined;
+
+      const payload: Record<string, any> = {
+        orderNumber,
+        customerName: data.customerName.trim(),
+        customerPhone: data.customerPhone.trim(),
+        address: data.address.trim(),
+        deliveryType: data.deliveryType || 'ส่งอาหารที่บ้าน',
+        tableNumber: data.tableNumber !== undefined ? data.tableNumber : null,
+        gps: data.gps || null,
+        latitude: data.gps ? data.gps.lat : null,
+        longitude: data.gps ? data.gps.lng : null,
+        distanceKm: typeof data.distanceKm === 'number' ? data.distanceKm : null,
+        isOutOfDeliveryZone: isOutOfZone,
+        earnedRewardsNotice: data.earnedRewardsNotice || [],
+        items: sanitizedItems,
+        subtotal: data.subtotal,
+        deliveryArea: data.deliveryArea,
+        deliveryFee: data.deliveryFee,
+        totalAmount: data.totalAmount,
+        estimatedPrepMinutes: computedPrepMinutes,
+        cancelledItemsCount: 0,
+        status: 'รับออเดอร์' as OrderStatus,
+        paymentMethod,
+        paymentStatus,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      if (transferAmount !== undefined) {
+        payload.transferAmount = transferAmount;
+        payload.transferReportedAt = nowIso;
+        payload.paidAt = nowIso;
+      }
+
+      tx.set(orderRef, payload);
+      menuUpdates.forEach((mu) => tx.update(mu.ref, mu.data));
+      return payload;
+    });
 
     // Auto update table status to occupied (ไม่ว่าง) via transaction — never reset/expand table count
     if (data.deliveryType === 'มาทานที่ร้าน' && data.tableNumber !== undefined && data.tableNumber !== null) {
@@ -1208,7 +1303,7 @@ export async function createOrder(data: {
             return;
           }
           const currentTables = snap.data().tables as RestaurantTable[];
-          const nowIso = new Date().toISOString();
+          const tblIso = new Date().toISOString();
           let found = false;
           const updated = currentTables.map((t) => {
             if (
@@ -1223,13 +1318,13 @@ export async function createOrder(data: {
                 ...t,
                 isOccupied: true,
                 occupiedSource: 'order' as const,
-                updatedAt: nowIso,
+                updatedAt: tblIso,
               };
             }
             return t;
           });
           if (found) {
-            tx.set(tableDocRef, { tables: updated, updatedAt: nowIso }, { merge: true });
+            tx.set(tableDocRef, { tables: updated, updatedAt: tblIso }, { merge: true });
           }
         });
       } catch (tblErr) {
@@ -1258,8 +1353,8 @@ export async function createOrder(data: {
               monthYear: getThaiMonthYear(),
               lastOrderMonthYear: getThaiMonthYear(),
               orderCount: currentCount,
-              lastOrderAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
+              lastOrderAt: nowIso,
+              updatedAt: nowIso,
             },
             { merge: true }
           );
@@ -1291,7 +1386,7 @@ export async function createOrder(data: {
             subtotal: data.subtotal,
             deliveryFee: data.deliveryFee,
             totalAmount: data.totalAmount,
-            createdAt: payload.createdAt,
+            createdAt: payloadToWrite.createdAt,
           },
           currentSettings
         ).catch((notifyErr) => {
@@ -1304,11 +1399,58 @@ export async function createOrder(data: {
 
     return orderNumber;
   } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('ขณะนี้ร้านปิด') ||
+        error.message.includes('สินค้าหมด') ||
+        error.message.includes('สต๊อก'))
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.CREATE, `orders/${orderId}`);
+    throw error;
   }
 }
 
-// Append / Add extra items to an existing active order (ทั้งฝั่งลูกค้า และฝั่งแอดมิน)
+// Confirm / report transfer payment (Customer "แจ้งโอนชำระแล้ว" or Admin quick confirm)
+export async function confirmOrderTransferPayment(
+  order: Order,
+  amount?: number,
+  reportedBy: 'customer' | 'admin' = 'customer'
+): Promise<{ transferAmount: number; paidAt: string; transferReportedAt: string }> {
+  const normStatus = normalizeOrderStatus(order.status);
+  if (order.isCancelled || normStatus === 'ยกเลิก') {
+    throw new Error('ออเดอร์นี้ถูกยกเลิกแล้ว ไม่สามารถแจ้งโอนชำระได้');
+  }
+  const safeAmount = Math.max(0, Number(amount ?? order.totalAmount) || 0);
+  if (safeAmount <= 0) {
+    throw new Error('กรุณาระบุยอดโอนที่มากกว่า 0 บาท');
+  }
+  const nowIso = new Date().toISOString();
+  const orderRef = doc(db, 'orders', order.id);
+
+  try {
+    await updateDoc(orderRef, {
+      paymentMethod: 'โอนชำระ' as PaymentMethod,
+      paymentStatus: 'paid' as PaymentStatus,
+      transferAmount: safeAmount,
+      transferReportedAt: nowIso,
+      paidAt: order.paidAt || nowIso,
+      transferReportedBy: reportedBy,
+      updatedAt: nowIso,
+    });
+    return {
+      transferAmount: safeAmount,
+      paidAt: order.paidAt || nowIso,
+      transferReportedAt: nowIso,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `orders/${order.id}`);
+    throw error;
+  }
+}
+
+// Append / Add extra items to an existing active order (atomic stock deduction & auto-close)
 export async function appendItemsToOrder(
   orderId: string,
   newItems: Array<{ menuId: string; name: string; price: number; quantity: number; prepTimeMinutes?: number }>,
@@ -1319,99 +1461,203 @@ export async function appendItemsToOrder(
   }
 
   const orderRef = doc(db, 'orders', orderId);
-  const snap = await getDoc(orderRef);
-  if (!snap.exists()) {
-    throw new Error('ไม่พบออเดอร์นี้ในระบบ');
-  }
-
-  const orderData = snap.data();
-  const currentItems = (orderData.items || []) as OrderItem[];
-
-  // Merge items: only merge into an active (non-cancelled) unserved line of the same menuId
-  const merged: OrderItem[] = [...currentItems];
-  for (const it of newItems) {
-    const existingIdx = merged.findIndex(
-      (m) =>
-        !isOrderItemCancelled(m) &&
-        m.menuId === it.menuId &&
-        normalizeOrderItemStatus(m.itemStatus) !== 'เสิร์ฟแล้ว'
-    );
-    if (existingIdx >= 0) {
-      merged[existingIdx] = {
-        ...merged[existingIdx],
-        quantity: (merged[existingIdx].quantity || 1) + it.quantity,
-        ...(typeof it.prepTimeMinutes === 'number' && it.prepTimeMinutes > 0
-          ? { prepTimeMinutes: Math.max(1, Math.min(180, Math.round(it.prepTimeMinutes))) }
-          : {}),
-      };
-    } else {
-      const freshItem: OrderItem = {
-        menuId: it.menuId,
-        name: it.name,
-        price: Number(it.price) || 0,
-        quantity: Math.max(1, Number(it.quantity) || 1),
-        itemStatus: 'รอทำ',
-      };
-      if (typeof it.prepTimeMinutes === 'number' && it.prepTimeMinutes > 0) {
-        freshItem.prepTimeMinutes = Math.max(1, Math.min(180, Math.round(it.prepTimeMinutes)));
-      }
-      merged.push(freshItem);
-    }
-  }
-
-  const activeItems = merged.filter((m) => !isOrderItemCancelled(m));
-  const newSubtotal = activeItems.reduce(
-    (sum, it) => sum + (Number(it.price) || 0) * Math.max(1, Number(it.quantity) || 1),
-    0
-  );
-  const deliveryFee = Math.max(0, Number(orderData.deliveryFee) || 0);
-  const newTotal = newSubtotal + deliveryFee;
-
-  const estimatedPrepMinutes = estimateOrderPrepMinutes(activeItems);
-  const existingEstimated = Number(orderData.estimatedPrepMinutes) || 0;
-  const nextEstimatedPrep = Math.max(existingEstimated, estimatedPrepMinutes);
-
-  const currentNotes = orderData.notes || '';
-  const newNoteText = customNote
-    ? `${currentNotes ? currentNotes + ' | ' : ''}สั่งเพิ่ม: ${customNote}`
-    : currentNotes;
-
-  await updateDoc(orderRef, {
-    items: merged,
-    subtotal: newSubtotal,
-    totalAmount: newTotal,
-    estimatedPrepMinutes: nextEstimatedPrep,
-    cancelledItemsCount: merged.length - activeItems.length,
-    hasAddition: true,
-    lastAdditionAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    ...(newNoteText ? { notes: newNoteText } : {}),
-  });
-
-  return { newSubtotal, newTotal };
-}
-
-// Cancel an order (Removes from active list and frees its table if no other active order occupies it)
-export async function cancelOrder(order: Order, reason: string = 'ยกเลิกโดยร้าน'): Promise<void> {
-  const orderRef = doc(db, 'orders', order.id);
-  const updatePayload = {
-    status: 'ยกเลิก' as OrderStatus,
-    isArchived: true,
-    isCancelled: true,
-    cancelReason: reason,
-    cancelledAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  };
+  const nowIso = new Date().toISOString();
+  const qtyByMenuId = aggregateMenuQuantities(newItems);
+  const uniqueMenuIds = Array.from(qtyByMenuId.keys());
 
   try {
-    await updateDoc(orderRef, updatePayload);
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(orderRef);
+      if (!snap.exists()) {
+        throw new Error('ไม่พบออเดอร์นี้ในระบบ');
+      }
+
+      const menuSnaps = await Promise.all(
+        uniqueMenuIds.map((menuId) => tx.get(doc(db, 'menus', menuId)))
+      );
+
+      const orderData = snap.data();
+      const orderStatus = normalizeOrderStatus(orderData.status);
+      if (orderData.isCancelled || orderStatus === 'ยกเลิก') {
+        throw new Error('ออเดอร์นี้ถูกยกเลิกแล้ว ไม่สามารถสั่งเพิ่มได้');
+      }
+      if (orderStatus === 'เช็คบิล') {
+        throw new Error('ออเดอร์นี้เช็คบิลเรียบร้อยแล้ว ไม่สามารถสั่งเพิ่มได้');
+      }
+
+      const menuUpdates: Array<{
+        ref: ReturnType<typeof doc>;
+        data: Record<string, any>;
+      }> = [];
+
+      menuSnaps.forEach((mSnap, idx) => {
+        const menuId = uniqueMenuIds[idx];
+        const requestedQty = qtyByMenuId.get(menuId) || 0;
+        if (!mSnap.exists()) return;
+        const mData = mSnap.data();
+        const calc = computeStockAfterOrder(
+          {
+            name: String(mData.name || menuId),
+            isAvailable: mData.isAvailable !== false,
+            trackStock: Boolean(mData.trackStock),
+            stockCount: typeof mData.stockCount === 'number' ? mData.stockCount : 0,
+          },
+          requestedQty
+        );
+        if (calc.shouldUpdate) {
+          menuUpdates.push({
+            ref: doc(db, 'menus', menuId),
+            data: {
+              stockCount: calc.nextStockCount,
+              isAvailable: calc.nextIsAvailable,
+              updatedAt: nowIso,
+              updatedBy: calc.autoClosed ? 'system-stock-auto-close' : 'system-stock-deduct',
+            },
+          });
+        }
+      });
+
+      const currentItems = (orderData.items || []) as OrderItem[];
+
+      // Merge items: only merge into an active (non-cancelled) unserved line of the same menuId
+      const merged: OrderItem[] = [...currentItems];
+      for (const it of newItems) {
+        const existingIdx = merged.findIndex(
+          (m) =>
+            !isOrderItemCancelled(m) &&
+            m.menuId === it.menuId &&
+            normalizeOrderItemStatus(m.itemStatus) !== 'เสิร์ฟแล้ว'
+        );
+        if (existingIdx >= 0) {
+          merged[existingIdx] = {
+            ...merged[existingIdx],
+            quantity: (merged[existingIdx].quantity || 1) + it.quantity,
+            ...(typeof it.prepTimeMinutes === 'number' && it.prepTimeMinutes > 0
+              ? { prepTimeMinutes: Math.max(1, Math.min(180, Math.round(it.prepTimeMinutes))) }
+              : {}),
+          };
+        } else {
+          const freshItem: OrderItem = {
+            menuId: it.menuId,
+            name: it.name,
+            price: Number(it.price) || 0,
+            quantity: Math.max(1, Number(it.quantity) || 1),
+            itemStatus: 'รอทำ',
+          };
+          if (typeof it.prepTimeMinutes === 'number' && it.prepTimeMinutes > 0) {
+            freshItem.prepTimeMinutes = Math.max(1, Math.min(180, Math.round(it.prepTimeMinutes)));
+          }
+          merged.push(freshItem);
+        }
+      }
+
+      const activeItems = merged.filter((m) => !isOrderItemCancelled(m));
+      const newSubtotal = activeItems.reduce(
+        (sum, it) => sum + (Number(it.price) || 0) * Math.max(1, Number(it.quantity) || 1),
+        0
+      );
+      const deliveryFee = Math.max(0, Number(orderData.deliveryFee) || 0);
+      const newTotal = newSubtotal + deliveryFee;
+
+      const estimatedPrepMinutes = estimateOrderPrepMinutes(activeItems);
+      const existingEstimated = Number(orderData.estimatedPrepMinutes) || 0;
+      const nextEstimatedPrep = Math.max(existingEstimated, estimatedPrepMinutes);
+
+      const currentNotes = orderData.notes || '';
+      const newNoteText = customNote
+        ? `${currentNotes ? currentNotes + ' | ' : ''}สั่งเพิ่ม: ${customNote}`
+        : currentNotes;
+
+      tx.update(orderRef, {
+        items: merged,
+        subtotal: newSubtotal,
+        totalAmount: newTotal,
+        estimatedPrepMinutes: nextEstimatedPrep,
+        cancelledItemsCount: merged.length - activeItems.length,
+        hasAddition: true,
+        lastAdditionAt: nowIso,
+        updatedAt: nowIso,
+        ...(newNoteText ? { notes: newNoteText } : {}),
+      });
+      menuUpdates.forEach((mu) => tx.update(mu.ref, mu.data));
+
+      return { newSubtotal, newTotal };
+    });
   } catch (error) {
-    try {
-      await setDoc(orderRef, updatePayload, { merge: true });
-    } catch (fallbackError) {
-      handleFirestoreError(fallbackError, OperationType.UPDATE, `orders/${order.id}`);
-      throw fallbackError;
+    if (
+      error instanceof Error &&
+      (error.message.includes('สินค้าหมด') ||
+        error.message.includes('สต๊อก') ||
+        error.message.includes('ไม่พบออเดอร์') ||
+        error.message.includes('ยกเลิก') ||
+        error.message.includes('เช็คบิล'))
+    ) {
+      throw error;
     }
+    handleFirestoreError(error, OperationType.UPDATE, `orders/${orderId}`);
+    throw error;
+  }
+}
+
+// Cancel an order (Removes from active list, restores tracked stock if not stock-out, and frees its table)
+export async function cancelOrder(order: Order, reason: string = 'ยกเลิกโดยร้าน'): Promise<void> {
+  const orderRef = doc(db, 'orders', order.id);
+  const nowIso = new Date().toISOString();
+  const isStockOutReason = /หมด/.test(reason);
+  const qtyByMenuId = !isStockOutReason
+    ? aggregateMenuQuantities(order.items || [])
+    : new Map<string, number>();
+  const uniqueMenuIds = Array.from(qtyByMenuId.keys());
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(orderRef);
+      const liveItems = snap.exists() && Array.isArray(snap.data().items)
+        ? (snap.data().items as OrderItem[])
+        : order.items || [];
+      const liveQtyMap = !isStockOutReason
+        ? aggregateMenuQuantities(liveItems)
+        : new Map<string, number>();
+      const idsToRead = Array.from(new Set([...uniqueMenuIds, ...liveQtyMap.keys()]));
+
+      const menuSnaps = await Promise.all(
+        idsToRead.map((id) => tx.get(doc(db, 'menus', id)))
+      );
+
+      const updatePayload = {
+        status: 'ยกเลิก' as OrderStatus,
+        isArchived: true,
+        isCancelled: true,
+        cancelReason: reason,
+        cancelledAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      if (snap.exists()) {
+        tx.update(orderRef, updatePayload);
+      } else {
+        tx.set(orderRef, updatePayload, { merge: true });
+      }
+
+      menuSnaps.forEach((mSnap, idx) => {
+        if (!mSnap.exists()) return;
+        const mId = idsToRead[idx];
+        const restoreQty = liveQtyMap.get(mId) || 0;
+        if (restoreQty <= 0) return;
+        const mData = mSnap.data();
+        if (!mData.trackStock) return;
+        const nextStock = normalizeStockCount(mData.stockCount) + restoreQty;
+        tx.update(doc(db, 'menus', mId), {
+          stockCount: nextStock,
+          isAvailable: nextStock > 0,
+          updatedAt: nowIso,
+          updatedBy: 'system-stock-restore',
+        });
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `orders/${order.id}`);
+    throw error;
   }
 
   // Reconcile / free table associated with this cancelled order
@@ -2292,6 +2538,12 @@ export async function cancelOrderItem(params: {
     }
 
     const targetItem = currentItems[itemIndex];
+    const targetMenuRef =
+      targetItem.menuId && !targetItem.menuId.startsWith('custom_')
+        ? doc(db, 'menus', targetItem.menuId)
+        : null;
+    const menuSnap = targetMenuRef ? await transaction.get(targetMenuRef) : null;
+
     currentItems[itemIndex] = {
       ...targetItem,
       itemStatus: 'ยกเลิก',
@@ -2303,6 +2555,31 @@ export async function cancelOrderItem(params: {
     const activeItems = currentItems.filter((it) => !isOrderItemCancelled(it));
     const cancelledItemsCount = currentItems.length - activeItems.length;
     const deliveryFee = Math.max(0, Number(liveData?.deliveryFee ?? order.deliveryFee) || 0);
+
+    let updatedMenuInsideTx = false;
+    let disabledMenuInsideTx = false;
+    if (menuSnap && menuSnap.exists() && targetMenuRef) {
+      const mData = menuSnap.data();
+      if (markMenuUnavailable) {
+        transaction.update(targetMenuRef, {
+          ...(mData.trackStock ? { stockCount: 0 } : {}),
+          isAvailable: false,
+          updatedAt: nowIso,
+          updatedBy: 'admin-stockout-cancel',
+        });
+        updatedMenuInsideTx = true;
+        disabledMenuInsideTx = mData.isAvailable !== false;
+      } else if (mData.trackStock && !/หมด/.test(cleanReason)) {
+        const nextStock = normalizeStockCount(mData.stockCount) + Math.max(1, Number(targetItem.quantity) || 1);
+        transaction.update(targetMenuRef, {
+          stockCount: nextStock,
+          isAvailable: nextStock > 0,
+          updatedAt: nowIso,
+          updatedBy: 'system-stock-restore',
+        });
+        updatedMenuInsideTx = true;
+      }
+    }
 
     if (activeItems.length === 0) {
       transaction.update(orderRef, {
@@ -2329,6 +2606,8 @@ export async function cancelOrderItem(params: {
         previousOrderStatus: currentOrderStatus,
         nextOrderStatus: 'ยกเลิก' as OrderStatus,
         didAdvanceOrderStatus: true,
+        updatedMenuInsideTx,
+        disabledMenuInsideTx,
         customerPhone: String(liveData?.customerPhone ?? order.customerPhone ?? ''),
         customerName: String(liveData?.customerName ?? order.customerName ?? ''),
         address: String(liveData?.address ?? order.address ?? ''),
@@ -2380,19 +2659,27 @@ export async function cancelOrderItem(params: {
       previousOrderStatus: currentOrderStatus,
       nextOrderStatus,
       didAdvanceOrderStatus,
+      updatedMenuInsideTx,
+      disabledMenuInsideTx,
       customerPhone: String(liveData?.customerPhone ?? order.customerPhone ?? ''),
       customerName: String(liveData?.customerName ?? order.customerName ?? ''),
       address: String(liveData?.address ?? order.address ?? ''),
     };
   });
 
-  let didDisableMenu = false;
-  if (markMenuUnavailable && txResult.targetMenuId && !txResult.targetMenuId.startsWith('custom_')) {
+  let didDisableMenu = Boolean(txResult.disabledMenuInsideTx);
+  if (
+    !txResult.updatedMenuInsideTx &&
+    markMenuUnavailable &&
+    txResult.targetMenuId &&
+    !txResult.targetMenuId.startsWith('custom_')
+  ) {
     try {
       const menuSnap = await getDoc(doc(db, 'menus', txResult.targetMenuId));
       if (menuSnap.exists() && menuSnap.data()?.isAvailable !== false) {
         await updateMenuItem(txResult.targetMenuId, {
           isAvailable: false,
+          ...(menuSnap.data()?.trackStock ? { stockCount: 0 } : {}),
           updatedBy: 'admin-stockout-cancel',
         });
         didDisableMenu = true;
@@ -2452,15 +2739,27 @@ export async function adjustOrderPrepTime(
   }
 }
 
-// Finalize check-bill with summarized / added items and latest edited total amount
+// Finalize check-bill with summarized / added items, payment method, and atomic stock delta adjustment
 export async function finalizeOrderCheckout(params: {
   order: Order;
   finalItems: OrderItem[];
   deliveryFee: number;
   finalTotalAmount: number;
   markAllItemsServed?: boolean;
+  paymentMethod?: PaymentMethod;
+  paymentStatus?: PaymentStatus;
+  transferAmount?: number;
 }): Promise<Order> {
-  const { order, finalItems, deliveryFee, finalTotalAmount, markAllItemsServed = true } = params;
+  const {
+    order,
+    finalItems,
+    deliveryFee,
+    finalTotalAmount,
+    markAllItemsServed = true,
+    paymentMethod = order.paymentMethod || 'เงินสด',
+    paymentStatus = 'paid',
+    transferAmount,
+  } = params;
   const currentStatus = normalizeOrderStatus(order.status);
 
   if (currentStatus === 'ยกเลิก') {
@@ -2486,43 +2785,150 @@ export async function finalizeOrderCheckout(params: {
       return clean;
     });
 
-  // Preserve previously cancelled items for audit/receipt display without billing them
-  const preservedCancelledItems: OrderItem[] = (order.items || [])
-    .filter((it) => isOrderItemCancelled(it))
-    .map((it) => ({
-      ...it,
-      itemStatus: 'ยกเลิก' as OrderItemStatus,
-      isCancelled: true,
-    }));
-
-  const mergedItems: OrderItem[] = [...sanitizedActiveItems, ...preservedCancelledItems];
-
-  const computedSubtotal = sanitizedActiveItems.reduce(
-    (sum, it) => sum + it.price * it.quantity,
-    0
-  );
   const safeDeliveryFee = Math.max(0, Number(deliveryFee) || 0);
   const safeTotal = Math.max(0, Number(finalTotalAmount) || 0);
+  const resolvedTransferAmount =
+    paymentMethod === 'โอนชำระ'
+      ? Math.max(0, Number(transferAmount ?? order.transferAmount ?? safeTotal) || 0)
+      : undefined;
   const nowIso = new Date().toISOString();
 
   const orderRef = doc(db, 'orders', order.id);
-  try {
-    const updatePayload: Record<string, any> = {
-      items: mergedItems,
-      subtotal: computedSubtotal,
-      deliveryFee: safeDeliveryFee,
-      totalAmount: safeTotal,
-      cancelledItemsCount: preservedCancelledItems.length,
-      status: 'เช็คบิล' as OrderStatus,
-      isArchived: true,
-      checkedOutAt: nowIso,
-      updatedAt: nowIso,
-    };
-    if (!order.readyAt) {
-      updatePayload.readyAt = nowIso;
-    }
+  const nextQtyMap = aggregateMenuQuantities(sanitizedActiveItems);
+  const prevQtyFallback = aggregateMenuQuantities(order.items || []);
+  const deltaCandidateIds = Array.from(new Set([...nextQtyMap.keys(), ...prevQtyFallback.keys()]));
 
-    await updateDoc(orderRef, updatePayload);
+  try {
+    const resultOrder = await runTransaction(db, async (tx) => {
+      const orderSnap = await tx.get(orderRef);
+      const liveData = orderSnap.exists() ? orderSnap.data() : null;
+      const liveStatus = normalizeOrderStatus((liveData?.status as string | undefined) || order.status);
+      if (liveStatus === 'ยกเลิก' || liveData?.isCancelled) {
+        throw new Error('ออเดอร์นี้ถูกยกเลิกแล้ว ไม่สามารถเช็คบิลได้');
+      }
+      if (liveStatus === 'เช็คบิล') {
+        throw new Error('ออเดอร์นี้เช็คบิลเรียบร้อยแล้ว');
+      }
+
+      const liveItems = Array.isArray(liveData?.items) ? (liveData.items as OrderItem[]) : order.items || [];
+      const liveQtyMap = aggregateMenuQuantities(liveItems);
+      const allMenuIds = Array.from(new Set([...deltaCandidateIds, ...liveQtyMap.keys()]));
+
+      const menuSnaps = await Promise.all(
+        allMenuIds.map((id) => tx.get(doc(db, 'menus', id)))
+      );
+
+      const menuUpdates: Array<{ ref: ReturnType<typeof doc>; data: Record<string, any> }> = [];
+      menuSnaps.forEach((mSnap, idx) => {
+        if (!mSnap.exists()) return;
+        const menuId = allMenuIds[idx];
+        const mData = mSnap.data();
+        if (!mData.trackStock) return;
+
+        const nextQty = nextQtyMap.get(menuId) || 0;
+        const prevQty = liveQtyMap.get(menuId) || 0;
+        const delta = nextQty - prevQty;
+        if (delta === 0) return;
+
+        if (delta > 0) {
+          const calc = computeStockAfterOrder(
+            {
+              name: String(mData.name || menuId),
+              isAvailable: mData.isAvailable !== false,
+              trackStock: true,
+              stockCount: typeof mData.stockCount === 'number' ? mData.stockCount : 0,
+            },
+            delta
+          );
+          if (calc.shouldUpdate) {
+            menuUpdates.push({
+              ref: doc(db, 'menus', menuId),
+              data: {
+                stockCount: calc.nextStockCount,
+                isAvailable: calc.nextIsAvailable,
+                updatedAt: nowIso,
+                updatedBy: calc.autoClosed ? 'system-stock-auto-close' : 'system-stock-deduct',
+              },
+            });
+          }
+        } else {
+          const restoreQty = Math.abs(delta);
+          const nextStock = normalizeStockCount(mData.stockCount) + restoreQty;
+          menuUpdates.push({
+            ref: doc(db, 'menus', menuId),
+            data: {
+              stockCount: nextStock,
+              isAvailable: nextStock > 0,
+              updatedAt: nowIso,
+              updatedBy: 'system-stock-restore',
+            },
+          });
+        }
+      });
+
+      const preservedCancelledItems: OrderItem[] = liveItems
+        .filter((it) => isOrderItemCancelled(it))
+        .map((it) => ({
+          ...it,
+          itemStatus: 'ยกเลิก' as OrderItemStatus,
+          isCancelled: true,
+        }));
+
+      const mergedItems: OrderItem[] = [...sanitizedActiveItems, ...preservedCancelledItems];
+      const computedSubtotal = sanitizedActiveItems.reduce(
+        (sum, it) => sum + it.price * it.quantity,
+        0
+      );
+
+      const updatePayload: Record<string, any> = {
+        items: mergedItems,
+        subtotal: computedSubtotal,
+        deliveryFee: safeDeliveryFee,
+        totalAmount: safeTotal,
+        cancelledItemsCount: preservedCancelledItems.length,
+        status: 'เช็คบิล' as OrderStatus,
+        isArchived: true,
+        paymentMethod,
+        paymentStatus,
+        paidAt: liveData?.paidAt || order.paidAt || nowIso,
+        checkedOutAt: nowIso,
+        updatedAt: nowIso,
+      };
+      if (paymentMethod === 'โอนชำระ' && resolvedTransferAmount !== undefined) {
+        updatePayload.transferAmount = resolvedTransferAmount;
+        updatePayload.transferReportedAt =
+          liveData?.transferReportedAt || order.transferReportedAt || nowIso;
+      }
+      if (!liveData?.readyAt && !order.readyAt) {
+        updatePayload.readyAt = nowIso;
+      }
+
+      tx.update(orderRef, updatePayload);
+      menuUpdates.forEach((mu) => tx.update(mu.ref, mu.data));
+
+      return {
+        ...order,
+        items: mergedItems,
+        subtotal: computedSubtotal,
+        deliveryFee: safeDeliveryFee,
+        totalAmount: safeTotal,
+        cancelledItemsCount: preservedCancelledItems.length,
+        status: 'เช็คบิล' as OrderStatus,
+        isArchived: true,
+        paymentMethod,
+        paymentStatus,
+        transferAmount:
+          paymentMethod === 'โอนชำระ' ? resolvedTransferAmount : order.transferAmount,
+        transferReportedAt:
+          paymentMethod === 'โอนชำระ'
+            ? updatePayload.transferReportedAt
+            : order.transferReportedAt,
+        paidAt: updatePayload.paidAt,
+        readyAt: liveData?.readyAt || order.readyAt || nowIso,
+        checkedOutAt: nowIso,
+        updatedAt: nowIso,
+      };
+    });
 
     await freeTableForCheckedOutOrder(order);
 
@@ -2538,20 +2944,17 @@ export async function finalizeOrderCheckout(params: {
       );
     }
 
-    return {
-      ...order,
-      items: mergedItems,
-      subtotal: computedSubtotal,
-      deliveryFee: safeDeliveryFee,
-      totalAmount: safeTotal,
-      cancelledItemsCount: preservedCancelledItems.length,
-      status: 'เช็คบิล',
-      isArchived: true,
-      readyAt: order.readyAt || nowIso,
-      checkedOutAt: nowIso,
-      updatedAt: nowIso,
-    };
+    return resultOrder;
   } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('สินค้าหมด') ||
+        error.message.includes('สต๊อก') ||
+        error.message.includes('ถูกยกเลิก') ||
+        error.message.includes('เช็คบิล'))
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, `orders/${order.id}`);
     throw error;
   }
@@ -2706,6 +3109,10 @@ export async function addMenuItem(data: Omit<MenuItem, 'id'>): Promise<string> {
   const nowIso = new Date().toISOString();
   const runtimeHost = getRuntimeHost();
 
+  const trackStock = Boolean(data.trackStock);
+  const stockCount = trackStock ? normalizeStockCount(data.stockCount) : 0;
+  const resolvedAvailable = trackStock ? (stockCount > 0 ? Boolean(data.isAvailable) : false) : Boolean(data.isAvailable);
+
   const payload: Record<string, any> = {
     name: data.name.trim().slice(0, 120),
     price: Math.max(0, Number(data.price) || 0),
@@ -2713,8 +3120,10 @@ export async function addMenuItem(data: Omit<MenuItem, 'id'>): Promise<string> {
     category: data.category.trim().slice(0, 60),
     imageUrl: data.imageUrl ? data.imageUrl.trim() : '',
     description: (data.description || '').slice(0, 800),
-    isAvailable: Boolean(data.isAvailable),
+    isAvailable: resolvedAvailable,
     isPublished: Boolean(data.isPublished),
+    trackStock,
+    stockCount,
     orderIndex: Number(data.orderIndex),
     createdAt: nowIso,
     updatedAt: nowIso,
@@ -2774,12 +3183,23 @@ function buildRepairedMenuDocument(
       ? Math.floor(parsedOrderIndex)
       : 0;
 
-  const cleanIsAvailable =
+  const cleanTrackStock =
+    overrides.trackStock !== undefined
+      ? Boolean(overrides.trackStock)
+      : Boolean(base.trackStock);
+
+  const cleanStockCount =
+    overrides.stockCount !== undefined
+      ? normalizeStockCount(overrides.stockCount)
+      : normalizeStockCount(base.stockCount);
+
+  const rawIsAvailable =
     overrides.isAvailable !== undefined
       ? Boolean(overrides.isAvailable)
       : base.isAvailable !== undefined
       ? Boolean(base.isAvailable)
       : true;
+  const cleanIsAvailable = cleanTrackStock && cleanStockCount <= 0 ? false : rawIsAvailable;
 
   const cleanIsPublished =
     overrides.isPublished !== undefined
@@ -2806,6 +3226,8 @@ function buildRepairedMenuDocument(
     description: cleanDescription,
     isAvailable: cleanIsAvailable,
     isPublished: cleanIsPublished,
+    trackStock: cleanTrackStock,
+    stockCount: cleanStockCount,
     orderIndex: cleanOrderIndex,
     createdAt:
       typeof base.createdAt === 'string' && base.createdAt.trim()
@@ -2887,6 +3309,11 @@ export async function updateMenuItem(id: string, data: Partial<MenuItem>): Promi
   if (data.description !== undefined) payload.description = data.description.slice(0, 800);
   if (data.isAvailable !== undefined) payload.isAvailable = Boolean(data.isAvailable);
   if (data.isPublished !== undefined) payload.isPublished = Boolean(data.isPublished);
+  if ('trackStock' in data) payload.trackStock = Boolean(data.trackStock);
+  if ('stockCount' in data) payload.stockCount = normalizeStockCount(data.stockCount);
+  if (payload.trackStock === true && 'stockCount' in payload && payload.stockCount <= 0) {
+    payload.isAvailable = false;
+  }
   if (data.orderIndex !== undefined) payload.orderIndex = Math.max(0, Number(data.orderIndex) || 0);
 
   try {
@@ -2920,6 +3347,26 @@ export async function updateMenuItem(id: string, data: Partial<MenuItem>): Promi
       handleFirestoreError(repairError, OperationType.UPDATE, `menus/${id}`);
     }
   }
+}
+
+export async function updateMenuStock(
+  id: string,
+  stockCount: number,
+  trackStock: boolean = true
+): Promise<{ stockCount: number; isAvailable: boolean; trackStock: boolean }> {
+  const safeCount = normalizeStockCount(stockCount);
+  const nextAvailable = trackStock ? safeCount > 0 : true;
+  await updateMenuItem(id, {
+    trackStock,
+    stockCount: safeCount,
+    isAvailable: nextAvailable,
+    updatedBy: 'admin-stock-adjust',
+  });
+  return {
+    stockCount: safeCount,
+    isAvailable: nextAvailable,
+    trackStock,
+  };
 }
 
 export async function deleteMenuItem(id: string): Promise<void> {
@@ -2975,6 +3422,9 @@ export async function toggleMenuItemAvailability(id: string, current: boolean): 
     const snap = await getDoc(menuRef);
     if (snap.exists()) {
       const raw = snap.data();
+      if (next && raw.trackStock && normalizeStockCount(raw.stockCount) <= 0) {
+        throw new Error('เมนูนี้เปิดตัดสต๊อกและเหลือ 0 ที่ กรุณาเติมสต๊อกก่อนเปิดขาย');
+      }
       if (hasMenuDocumentSchemaDefects(raw) || !VALID_FIRESTORE_ID_REGEX.test(id)) {
         const repaired = buildRepairedMenuDocument(raw, {
           isAvailable: next,
@@ -3002,6 +3452,9 @@ export async function toggleMenuItemAvailability(id: string, current: boolean): 
       }
     }
   } catch (precheckErr) {
+    if (precheckErr instanceof Error && precheckErr.message.includes('กรุณาเติมสต๊อก')) {
+      throw precheckErr;
+    }
     console.warn('Precheck before toggleMenuItemAvailability fallback to updateMenuItem:', precheckErr);
   }
 
