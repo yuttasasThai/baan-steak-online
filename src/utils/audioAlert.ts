@@ -310,6 +310,7 @@ class AudioAlertService {
   private isAlertLooping = false;
   private pendingOrdersList: OrderSpeechTarget[] = [];
   private currentCycleIndex = 0;
+  private transferAlertPriorityUntilMs = 0;
 
   constructor() {
     try {
@@ -427,9 +428,9 @@ class AudioAlertService {
   }
 
   /**
-   * Play alert tone: two-tone doorbell chime ('order') or snappy confirmation chime ('item')
+   * Play alert tone: two-tone doorbell chime ('order'), snappy chime ('item'), or bright coin/transfer triple-ding ('transfer')
    */
-  public playChime(variant: 'order' | 'item' = 'order'): void {
+  public playChime(variant: 'order' | 'item' | 'transfer' = 'order'): void {
     const ctx = this.getAudioContext();
     if (!ctx) return;
 
@@ -439,6 +440,29 @@ class AudioAlertService {
       }
 
       const now = ctx.currentTime;
+
+      if (variant === 'transfer') {
+        // Bright 3-note PromptPay / cash-register rising chime (C6 -> E6 -> G6)
+        const notes = [
+          { freq: 1046.5, delay: 0, gain: 0.34, dur: 0.16 },
+          { freq: 1318.5, delay: 0.1, gain: 0.36, dur: 0.16 },
+          { freq: 1567.98, delay: 0.2, gain: 0.44, dur: 0.45 },
+        ];
+        notes.forEach((n) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(n.freq, now + n.delay);
+          gain.gain.setValueAtTime(0, now + n.delay);
+          gain.gain.linearRampToValueAtTime(n.gain, now + n.delay + 0.015);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + n.delay + n.dur);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + n.delay);
+          osc.stop(now + n.delay + n.dur + 0.03);
+        });
+        return;
+      }
 
       if (variant === 'item') {
         const osc1 = ctx.createOscillator();
@@ -558,11 +582,44 @@ class AudioAlertService {
     });
   }
 
+  public getAudioDiagnostics(): {
+    isEnabled: boolean;
+    isUnlocked: boolean;
+    speechSupported: boolean;
+    hasThaiVoice: boolean;
+    notificationPermission: string;
+  } {
+    const speechSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
+    let hasThaiVoice = false;
+    if (speechSupported) {
+      try {
+        const voices = window.speechSynthesis.getVoices();
+        hasThaiVoice = voices.some(
+          (v) => v.lang.toLowerCase().includes('th') || v.name.toLowerCase().includes('thai')
+        );
+      } catch {
+        hasThaiVoice = false;
+      }
+    }
+    const notificationPermission =
+      typeof window !== 'undefined' && 'Notification' in window
+        ? Notification.permission
+        : 'unsupported';
+
+    return {
+      isEnabled: this.isAudioEnabled,
+      isUnlocked: this.isUnlocked,
+      speechSupported,
+      hasThaiVoice,
+      notificationPermission,
+    };
+  }
+
   /**
    * Speak supplementary text using Web Speech API (e.g. "โต๊ะ 1" or "รับกลับบ้าน")
    */
-  public speakText(text: string, cancelPrevious = false): void {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  public speakText(text: string, cancelPrevious = false): boolean {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
 
     try {
       if (cancelPrevious) {
@@ -574,7 +631,8 @@ class AudioAlertService {
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = 'th-TH';
       utterance.rate = 1.0;
-      utterance.pitch = 1.1;
+      utterance.pitch = 1.05;
+      utterance.volume = 1.0;
 
       const voices = window.speechSynthesis.getVoices();
       const thaiVoice = voices.find(
@@ -585,19 +643,21 @@ class AudioAlertService {
       }
 
       window.speechSynthesis.speak(utterance);
+      return true;
     } catch (err) {
       console.warn('SpeechSynthesis error:', err);
+      return false;
     }
   }
 
   /**
    * Send background Chrome notification when tab is in background
    */
-  public sendBackgroundNotification(orderInfoText: string): void {
+  public sendBackgroundNotification(orderInfoText: string, titleText?: string): void {
     if (typeof window === 'undefined' || !('Notification' in window)) return;
     try {
       if (Notification.permission === 'granted') {
-        const notif = new Notification('🚨 มีออเดอร์เข้าใหม่! (ร้านบ้าน สเต็ก)', {
+        const notif = new Notification(titleText || '🚨 มีออเดอร์เข้าใหม่! (ร้านบ้าน สเต็ก)', {
           body: orderInfoText || 'มีออเดอร์ใหม่เข้ามา กรุณากดเพื่อดูและกดยืนยันรับออเดอร์',
           icon: '/IMG_20261007_161813.jpg',
           tag: 'incoming-order-alert',
@@ -649,6 +709,11 @@ class AudioAlertService {
   public playOneAlertCycle(): void {
     if (!this.isAudioEnabled) return;
 
+    // If a transfer announcement ("เงินเข้าแล้ว...") just started, let it finish cleanly without overlapping
+    if (Date.now() < this.transferAlertPriorityUntilMs) {
+      return;
+    }
+
     const targetOrder =
       this.pendingOrdersList.length > 0
         ? this.pendingOrdersList[this.currentCycleIndex % this.pendingOrdersList.length]
@@ -662,6 +727,7 @@ class AudioAlertService {
     const speechText = formatOrderStatusSpeech(targetOrder, targetOrder?.status || 'รับออเดอร์');
 
     setTimeout(() => {
+      if (Date.now() < this.transferAlertPriorityUntilMs) return;
       this.speakText(speechText);
     }, 280);
   }
@@ -742,15 +808,22 @@ class AudioAlertService {
     order?: OrderSpeechTarget;
     dedupKey?: string;
     bypassEnabledCheck?: boolean;
-  }): void {
+  }): { played: boolean; speechSupported: boolean; hasThaiVoice: boolean } {
+    const diag = this.getAudioDiagnostics();
     if (params.dedupKey) {
-      if (hasTransferKeyAnnounced(params.dedupKey)) return;
+      if (hasTransferKeyAnnounced(params.dedupKey)) {
+        return { played: false, speechSupported: diag.speechSupported, hasThaiVoice: diag.hasThaiVoice };
+      }
       markTransferKeyAnnounced(params.dedupKey);
     }
-    if (!params.bypassEnabledCheck && !this.isAudioEnabled) return;
+    if (!params.bypassEnabledCheck && !this.isAudioEnabled) {
+      return { played: false, speechSupported: diag.speechSupported, hasThaiVoice: diag.hasThaiVoice };
+    }
 
+    // Reserve priority window so incoming-order loop or accept-button cancel does not swallow this announcement
+    this.transferAlertPriorityUntilMs = Date.now() + 4500;
     this.unlock();
-    this.playChime('order');
+    this.playChime('transfer');
 
     const speechText = formatTransferReceivedSpeech({
       amount: params.amount,
@@ -758,11 +831,20 @@ class AudioAlertService {
     });
     const formattedAmount = (Number(params.amount) || 0).toLocaleString();
     const targetDesc = params.order ? formatOrderTargetDescription(params.order) : 'โอนชำระ';
-    this.sendBackgroundNotification(`💰 เงินเข้าแล้ว! ยอดโอน ฿${formattedAmount} (${targetDesc})`);
+    this.sendBackgroundNotification(
+      `ยอดโอน ฿${formattedAmount} (${targetDesc})`,
+      '💰 เงินเข้าแล้ว! (ร้านบ้าน สเต็ก)'
+    );
 
     setTimeout(() => {
       this.speakText(speechText, false);
-    }, 250);
+    }, 340);
+
+    return {
+      played: true,
+      speechSupported: diag.speechSupported,
+      hasThaiVoice: diag.hasThaiVoice,
+    };
   }
 
   /**
@@ -871,8 +953,12 @@ class AudioAlertService {
       }
     }
 
-    // Immediately stop any active speech
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    // Immediately stop any active speech (unless a transfer payment announcement is currently speaking)
+    if (
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window &&
+      Date.now() >= this.transferAlertPriorityUntilMs
+    ) {
       try {
         window.speechSynthesis.cancel();
       } catch {
