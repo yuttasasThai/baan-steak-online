@@ -19,6 +19,7 @@ import {
   attachOrderPaymentSession,
   confirmOrderTransferPayment,
 } from '../services/menuService';
+import { audioAlert } from '../utils/audioAlert';
 import { buildPromptPayPayload } from '../utils/promptpayQr';
 
 interface GatewayConfigStatus {
@@ -204,11 +205,18 @@ export const PromptPayPaymentModal: React.FC<PromptPayPaymentModalProps> = ({
           confirmingRef.current = true;
           setLocalPaidConfirmed(true);
           const resolvedAmount = Number(data.amount) > 0 ? Number(data.amount) : order.totalAmount;
-          await confirmOrderTransferPayment(order, resolvedAmount, 'gateway', {
+          const res = await confirmOrderTransferPayment(order, resolvedAmount, 'gateway', {
             paymentGateway: data.provider === 'omise_promptpay' ? 'omise_promptpay' : 'promptpay_qr',
             paymentChargeId: data.chargeId || chargeId,
             paymentRef: data.paymentRef || data.chargeId,
           });
+          if (isAdminMode) {
+            audioAlert.playTransferPaymentReceivedAlert({
+              amount: res.transferAmount,
+              order,
+              dedupKey: `${order.id}_${res.transferReportedAt}`,
+            });
+          }
           onNotify(
             `💰 ชำระเงินสำเร็จ! ระบบรับยอดโอน ฿${resolvedAmount.toLocaleString()} เรียบร้อย`,
             'success'
@@ -257,6 +265,9 @@ export const PromptPayPaymentModal: React.FC<PromptPayPaymentModalProps> = ({
       onNotify('กรุณาเลือกไฟล์รูปภาพสลิปเท่านั้น', 'error');
       return;
     }
+    if (isAdminMode) {
+      audioAlert.unlock();
+    }
 
     setIsVerifyingSlip(true);
     try {
@@ -285,10 +296,17 @@ export const PromptPayPaymentModal: React.FC<PromptPayPaymentModalProps> = ({
 
       confirmingRef.current = true;
       setLocalPaidConfirmed(true);
-      await confirmOrderTransferPayment(order, Number(data.amount) || order.totalAmount, 'gateway', {
+      const res = await confirmOrderTransferPayment(order, Number(data.amount) || order.totalAmount, 'gateway', {
         paymentGateway: 'slip_verify',
         paymentRef: data.transRef,
       });
+      if (isAdminMode) {
+        audioAlert.playTransferPaymentReceivedAlert({
+          amount: res.transferAmount,
+          order,
+          dedupKey: `${order.id}_${res.transferReportedAt}`,
+        });
+      }
       onNotify(
         `✅ ตรวจสลิปสำเร็จ! ยอดเงินเข้า ฿${(Number(data.amount) || order.totalAmount).toLocaleString()}`,
         'success'
@@ -302,13 +320,23 @@ export const PromptPayPaymentModal: React.FC<PromptPayPaymentModalProps> = ({
 
   const handleManualFallbackConfirm = async () => {
     if (!order || isManualReporting) return;
+    if (isAdminMode) {
+      audioAlert.unlock();
+    }
     setIsManualReporting(true);
     try {
       confirmingRef.current = true;
       setLocalPaidConfirmed(true);
-      await confirmOrderTransferPayment(order, order.totalAmount, isAdminMode ? 'admin' : 'customer', {
+      const res = await confirmOrderTransferPayment(order, order.totalAmount, isAdminMode ? 'admin' : 'customer', {
         paymentGateway: 'manual',
       });
+      if (isAdminMode) {
+        audioAlert.playTransferPaymentReceivedAlert({
+          amount: res.transferAmount,
+          order,
+          dedupKey: `${order.id}_${res.transferReportedAt}`,
+        });
+      }
       onNotify(`📲 แจ้งยอดโอน ฿${order.totalAmount.toLocaleString()} เรียบร้อย`, 'success');
     } catch (err) {
       confirmingRef.current = false;
@@ -321,6 +349,7 @@ export const PromptPayPaymentModal: React.FC<PromptPayPaymentModalProps> = ({
 
   const handleAdminTestSimulateGateway = async () => {
     if (!order || isTestConfirming) return;
+    audioAlert.unlock();
     const token = typeof window !== 'undefined' ? sessionStorage.getItem('admin_session_token') : null;
     if (!token) {
       onNotify('ไม่พบ Token ผู้ดูแลระบบ กรุณาเข้าสู่ระบบ Admin ใหม่', 'error');
@@ -497,21 +526,36 @@ export const PromptPayPaymentModal: React.FC<PromptPayPaymentModalProps> = ({
               {/* Gateway Live Status / Slip Verification */}
               {!isPreviewOnly && (
                 <div className="bg-white rounded-2xl border border-stone-200 p-3.5 space-y-2.5 text-xs">
-                  <div className="flex items-center gap-2 font-bold text-stone-800">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-                    <span>
-                      {provider === 'omise_promptpay'
-                        ? 'กำลังรอรับสัญญาณชำระเงินจาก Payment Gateway อัตโนมัติ...'
-                        : 'กำลังรอตรวจจับการชำระเงินอัตโนมัติ...'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-stone-600 leading-relaxed">
-                    {provider === 'omise_promptpay'
-                      ? 'เปิดแอปธนาคารใดก็ได้ (K PLUS, SCB, กรุงไทย, กรุงเทพ ฯลฯ) แล้วสแกน QR ด้านบน เมื่อโอนเสร็จระบบจะอัปเดตและส่งเสียงเตือนร้านอัตโนมัติโดยไม่ต้องติ๊กอะไรเลยครับ'
-                      : gatewayConfig?.slipVerifyConfigured
-                      ? 'สแกน QR ด้านบนผ่านแอปธนาคาร แล้วกรอกยอดโอนด้วยตนเอง จากนั้นอัปโหลดรูปสลิปด้านล่างเพื่อให้ระบบตรวจยอดอัตโนมัติทันทีครับ'
-                      : 'สแกน QR ด้านบนผ่านแอปธนาคาร แล้วกรอกยอดโอนด้วยตนเองได้เลยครับ (หากยังไม่ได้เชื่อมคีย์ Payment Gateway สามารถกดแจ้งร้านด้านล่างหลังโอนเสร็จได้ครับ)'}
-                  </p>
+                  {provider === 'omise_promptpay' ? (
+                    <>
+                      <div className="flex items-center gap-2 font-bold text-emerald-800">
+                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                        <span>กำลังรอรับสัญญาณชำระเงินจาก Payment Gateway อัตโนมัติ...</span>
+                      </div>
+                      <p className="text-[11px] text-stone-600 leading-relaxed">
+                        เปิดแอปธนาคารใดก็ได้แล้วสแกน QR ด้านบน เมื่อโอนเสร็จระบบจะอัปเดตและส่งเสียงเตือนร้านอัตโนมัติโดยไม่ต้องติ๊กอะไรเลยครับ
+                      </p>
+                    </>
+                  ) : gatewayConfig?.slipVerifyConfigured ? (
+                    <>
+                      <div className="flex items-center gap-2 font-bold text-sky-900">
+                        <span className="w-2.5 h-2.5 rounded-full bg-sky-500 animate-pulse shrink-0" />
+                        <span>โหมดพร้อมเพย์ร้าน + ตรวจสลิปอัตโนมัติพร้อมใช้งาน</span>
+                      </div>
+                      <p className="text-[11px] text-stone-600 leading-relaxed">
+                        สแกน QR ด้านบนผ่านแอปธนาคาร กรอกยอดโอนด้วยตนเอง แล้วแนบรูปสลิปด้านล่างเพื่อให้ระบบตรวจยอดและส่งเสียงแจ้งร้านทันทีครับ
+                      </p>
+                    </>
+                  ) : (
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 space-y-1">
+                      <div className="font-black text-[11px]">
+                        ℹ️ โหมดพร้อมเพย์เบอร์ร้านโดยตรง (ยังไม่เชื่อม Gateway / ตรวจสลิปอัตโนมัติ)
+                      </div>
+                      <p className="text-[11px] text-amber-900 leading-relaxed">
+                        การสแกนโอนเข้าเบอร์พร้อมเพย์โดยตรง แอปธนาคารจะไม่ส่งสัญญาณกลับมาที่หน้าเว็บเอง — หลังโอนเสร็จกรุณากดปุ่มด้านล่างเพื่อแจ้งยอดเข้าและให้เสียงเตือนดังทันที
+                      </p>
+                    </div>
+                  )}
 
                   {/* Slip Verification Upload (if SlipOK/Thunder configured, or available for user) */}
                   {gatewayConfig?.slipVerifyConfigured && (

@@ -300,6 +300,7 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
 
   // Audio alert state (global audio alert is managed in App.tsx)
   const [isAudioEnabled, setIsAudioEnabled] = useState(() => audioAlert.isEnabled());
+  const [isAudioUnlocked, setIsAudioUnlocked] = useState(() => audioAlert.isAudioUnlocked());
 
   // Delete & Clear Order History states (Admin only)
   const [showClearModal, setShowClearModal] = useState(false);
@@ -314,14 +315,23 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
   const [isDetailDockCollapsed, setIsDetailDockCollapsed] = useState(false);
   const [detailActionPopup, setDetailActionPopup] = useState<'advance-status' | 'confirm-transfer' | null>(null);
   const [transferPopupAmount, setTransferPopupAmount] = useState<string>('');
+  const [isTransferFeedExpanded, setIsTransferFeedExpanded] = useState(false);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 15000);
     return () => window.clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    return audioAlert.subscribeState(() => {
+      setIsAudioEnabled(audioAlert.isEnabled());
+      setIsAudioUnlocked(audioAlert.isAudioUnlocked());
+    });
+  }, []);
+
   const handleConfirmTransferPayment = async (order: Order, overrideAmount?: number) => {
     if (confirmingTransferId) return;
+    audioAlert.unlock();
     setConfirmingTransferId(order.id);
     try {
       const targetAmount =
@@ -367,27 +377,39 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
 
   const toggleAudio = () => {
     const next = !isAudioEnabled;
+    if (next) {
+      audioAlert.unlock();
+    }
     setIsAudioEnabled(next);
     audioAlert.setEnabled(next);
     if (next) {
       audioAlert.triggerNewOrderAlert();
-      onNotify('เปิดเสียงเตือน "มีออเดอร์เข้า" เรียบร้อย', 'info');
+      onNotify('เปิดเสียงเตือน "มีออเดอร์เข้า" และ "เงินเข้าแล้ว" เรียบร้อย', 'info');
     } else {
       onNotify('ปิดเสียงเตือนแล้ว', 'info');
     }
   };
 
   const handleTestSound = () => {
+    audioAlert.unlock();
     audioAlert.testVoiceAlert({ tableNumber: 1, deliveryType: 'มาทานที่ร้าน' }, 'รับออเดอร์');
     onNotify('📢 กำลังเล่นเสียงพูด: "ออเดอร์ของ โต๊ะที่ 1 ทานที่ร้าน รับออเดอร์"', 'info');
   };
 
   const handleTestTransferSound = () => {
+    audioAlert.unlock();
     const res = audioAlert.playTransferPaymentReceivedAlert({
       amount: 350,
       bypassEnabledCheck: true,
       dedupKey: `test_transfer_${Date.now()}`,
     });
+    if (!isAudioEnabled) {
+      onNotify(
+        '⚠️ ทดสอบเสียงดังแล้ว แต่ตอนนี้ "ปิดเสียงเตือนอยู่" — กดปุ่ม "เสียงเตือน: ปิดอยู่" ให้เป็นสีเขียวเพื่อให้ลูกค้าโอนจริงมีเสียงเตือนด้วยครับ',
+        'info'
+      );
+      return;
+    }
     if (!res.speechSupported) {
       onNotify(
         '⚠️ เบราว์เซอร์นี้ไม่รองรับเสียงพูดภาษาไทย กรุณาเปิดผ่าน Google Chrome และเปิดเสียงสื่อ (Media Volume)',
@@ -395,11 +417,27 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
       );
     } else if (!res.hasThaiVoice) {
       onNotify(
-        '🔊 เล่นเสียงแจ้งเตือนแล้ว (หากไม่ได้ยินเสียงพูดภาษาไทย ให้เปิด Google Chrome หรือเปิด TTS ภาษาไทย และเพิ่มเสียงสื่อ)',
+        '🔊 เล่นเสียงเตือนแล้ว (หากไม่ได้ยินเสียงพูดภาษาไทย ให้เปิด Google Chrome หรือเปิด TTS ภาษาไทย และเพิ่มเสียงสื่อ)',
         'info'
       );
     } else {
-      onNotify('💰 กำลังเล่นเสียง: "เงินเข้าแล้ว ยอดโอน 350 บาท"', 'success');
+      onNotify('💰 กำลังเล่นเสียง: "เงินเข้าแล้ว ยอดโอน 350 บาท" (ปลดล็อกเสียงเบราว์เซอร์เรียบร้อย)', 'success');
+    }
+  };
+
+  const handleReplayTransferSpeech = (order: Order) => {
+    audioAlert.unlock();
+    const amount = order.transferAmount ?? order.totalAmount;
+    const res = audioAlert.playTransferPaymentReceivedAlert({
+      amount,
+      order,
+      bypassEnabledCheck: true,
+      dedupKey: `replay_${order.id}_${Date.now()}`,
+    });
+    if (!res.speechSupported) {
+      onNotify('⚠️ เบราว์เซอร์นี้ไม่รองรับเสียงพูดภาษาไทย (เล่นเฉพาะเสียงติ๊งต่อง)', 'info');
+    } else {
+      onNotify(`🔊 เล่นเสียงแจ้งเงินเข้า: "เงินเข้าแล้ว ยอดโอน ${amount.toLocaleString()} บาท"`, 'success');
     }
   };
 
@@ -640,6 +678,41 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
     () => tables.filter((t) => !t.isOccupied && !(ordersByTableKey.get(String(t.number))?.length)).length,
     [tables, ordersByTableKey]
   );
+
+  // 2.6 Incoming Transfer Payments Monitor data (เฉพาะรายการที่เงินโอนเข้าแล้ว)
+  const paidTransferOrders = useMemo(() => {
+    return dateFilteredOrders
+      .filter(
+        (o) =>
+          !o.isCancelled &&
+          o.status !== 'ยกเลิก' &&
+          o.paymentMethod === 'โอนชำระ' &&
+          o.paymentStatus === 'paid'
+      )
+      .sort((a, b) => {
+        const tsA = new Date(a.transferReportedAt || a.paidAt || a.checkedOutAt || a.createdAt).getTime();
+        const tsB = new Date(b.transferReportedAt || b.paidAt || b.checkedOutAt || b.createdAt).getTime();
+        return tsB - tsA;
+      });
+  }, [dateFilteredOrders]);
+
+  const paidTransferSum = useMemo(
+    () => paidTransferOrders.reduce((sum, o) => sum + (Number(o.transferAmount ?? o.totalAmount) || 0), 0),
+    [paidTransferOrders]
+  );
+
+  const visiblePaidTransfers = useMemo(
+    () => (isTransferFeedExpanded ? paidTransferOrders : paidTransferOrders.slice(0, 5)),
+    [paidTransferOrders, isTransferFeedExpanded]
+  );
+
+  const getTransferSourceText = (order: Order): string => {
+    if (order.paymentGateway === 'omise_promptpay') return 'Omise PromptPay QR';
+    if (order.paymentGateway === 'slip_verify') return 'ตรวจสลิปอัตโนมัติ';
+    if (order.paymentGateway === 'manual') return 'ร้าน/ลูกค้าแจ้งยืนยันโอน';
+    if (order.paymentRef) return `PromptPay (${order.paymentRef})`;
+    return 'โอนชำระ (PromptPay)';
+  };
 
   // Handle strictly 1-way status change with voice alert
   const handleNextStatus = async (order: Order, nextStatus: OrderStatus) => {
@@ -926,11 +999,28 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
             </button>
           </div>
         </div>
-        {!isAudioEnabled && (
+        {!isAudioEnabled ? (
           <div className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-2.5 py-1.5">
             🔇 ตอนนี้ปิดเสียงเตือนอยู่ — กดปุ่ม &quot;เสียงเตือน: ปิดอยู่&quot; ด้านบนให้เป็นสีเขียว เพื่อให้เครื่องพูดแจ้งเมื่อมีออเดอร์หรือเงินเข้าครับ
           </div>
-        )}
+        ) : !isAudioUnlocked ? (
+          <button
+            type="button"
+            onClick={() => {
+              audioAlert.unlock();
+              audioAlert.playChime('transfer');
+              onNotify('🔊 ปลดล็อกเสียงเตือนบนเบราว์เซอร์เรียบร้อย พร้อมแจ้งเตือนเงินเข้าอัตโนมัติ', 'success');
+            }}
+            className="w-full text-left text-[11px] font-bold text-amber-950 bg-amber-100/80 hover:bg-amber-200/80 border border-amber-300 rounded-xl px-3 py-2 transition flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <span>
+              🔊 แตะตรงนี้ 1 ครั้ง เพื่อปลดล็อกเสียงบน Chrome (จำเป็นสำหรับให้เสียงดังอัตโนมัติเมื่อลูกค้าโอนจากเครื่องอื่น)
+            </span>
+            <span className="px-2 py-0.5 rounded-lg bg-amber-900 text-white text-[10px] font-black whitespace-nowrap shrink-0">
+              แตะเปิดเสียง
+            </span>
+          </button>
+        ) : null}
       </div>
 
       {/* 2.2 KITCHEN SERVICE-SPEED SLA SUMMARY BAR (ความเร็วครัววันนี้) */}
@@ -1057,6 +1147,111 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
           </div>
         </div>
       )}
+
+      {/* 2.6 LIVE INCOMING TRANSFERS MONITOR (เฉพาะรายการเงินเข้าและยอดรวม) */}
+      <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-stone-200 shadow-xs space-y-3 w-full max-w-full min-w-0 overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+          <div className="min-w-0">
+            <h3 className="text-xs sm:text-sm font-black text-stone-900 flex items-center gap-1.5">
+              <Wallet className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>ยอดเงินโอนเข้าแล้ว</span>
+            </h3>
+          </div>
+
+          <div className="flex items-baseline gap-2 shrink-0">
+            <span className="text-lg sm:text-2xl font-black text-emerald-700 tabular-nums">
+              ฿{paidTransferSum.toLocaleString()}
+            </span>
+            <span className="text-xs font-bold text-stone-500 tabular-nums">
+              ({paidTransferOrders.length} รายการ)
+            </span>
+          </div>
+        </div>
+
+        {visiblePaidTransfers.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-stone-200 bg-stone-50/50 p-4 text-center">
+            <div className="text-xs font-bold text-stone-600">
+              ยังไม่มีรายการเงินโอนเข้าในช่วงเวลานี้
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-stone-200 divide-y divide-stone-100 overflow-hidden bg-white">
+            {visiblePaidTransfers.map((ord) => {
+              const displayAmt = ord.transferAmount ?? ord.totalAmount;
+              const eventTime = ord.transferReportedAt || ord.paidAt || ord.checkedOutAt || ord.createdAt;
+              const targetTitle = ord.tableNumber
+                ? `โต๊ะ ${ord.tableNumber}${ord.customerName ? ` · ${ord.customerName}` : ''}`
+                : ord.customerName || 'ลูกค้า';
+
+              return (
+                <div
+                  key={`tr_${ord.id}`}
+                  className="p-2.5 sm:px-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 bg-emerald-50/25 hover:bg-stone-50 transition"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setDetailOrder(ord)}
+                    className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                  >
+                    <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                      <CheckCircle2 className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[11px] font-black text-emerald-700 whitespace-nowrap">
+                          เงินเข้าแล้ว
+                        </span>
+                        <span className="text-xs font-black text-stone-900 tabular-nums whitespace-nowrap">
+                          #{ord.orderNumber}
+                        </span>
+                        <span className="text-xs font-bold text-stone-700 truncate">
+                          {targetTitle}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-stone-500 flex items-center gap-1.5 flex-wrap tabular-nums">
+                        <span>{formatOrderDateTime(eventTime)}</span>
+                        <span>•</span>
+                        <span>{getTransferSourceText(ord)}</span>
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="flex items-center gap-2 ml-auto shrink-0">
+                    <span className="text-sm font-black text-emerald-700 tabular-nums whitespace-nowrap">
+                      +฿{displayAmt.toLocaleString()}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleReplayTransferSpeech(ord)}
+                      className="px-2.5 py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-700 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                      title="ฟังเสียงแจ้งเตือนเงินเข้าของรายการนี้อีกครั้ง"
+                    >
+                      <Volume2 className="w-3.5 h-3.5 text-emerald-700" />
+                      <span>เสียง</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            {paidTransferOrders.length > 5 && (
+              <div className="p-2 bg-stone-50 text-center">
+                <button
+                  type="button"
+                  onClick={() => setIsTransferFeedExpanded((prev) => !prev)}
+                  className="text-xs font-bold text-stone-700 hover:text-stone-900 cursor-pointer"
+                >
+                  {isTransferFeedExpanded
+                    ? 'ย่อรายการเงินเข้า'
+                    : `แสดงทั้งหมด ${paidTransferOrders.length} รายการ (เพิ่มอีก ${
+                        paidTransferOrders.length - 5
+                      } รายการ)`}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* 3. Status Filters (Only for Active Orders) */}
       {viewTab === 'active' && (

@@ -216,6 +216,7 @@ export const CheckBillModal: React.FC<CheckBillModalProps> = ({
       onNotify('กรุณามีรายการอาหารอย่างน้อย 1 รายการก่อนเช็คบิล', 'error');
       return;
     }
+    audioAlert.unlock();
 
     try {
       setIsSubmitting(true);

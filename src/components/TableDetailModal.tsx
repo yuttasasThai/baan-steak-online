@@ -273,6 +273,7 @@ export const TableDetailModal: React.FC<TableDetailModalProps> = ({
 
   const handleConfirmTableTransfer = async (order: Order) => {
     if (confirmingTransferId === order.id) return;
+    audioAlert.unlock();
     try {
       setConfirmingTransferId(order.id);
       const res = await confirmOrderTransferPayment(order, order.totalAmount, 'admin');

@@ -152,6 +152,7 @@ export const AdminCreateOrderModal: React.FC<AdminCreateOrderModalProps> = ({
       return;
     }
 
+    audioAlert.unlock();
     try {
       setIsSubmitting(true);
       const effectiveAddress = isDineIn
