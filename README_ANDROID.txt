@@ -1,6 +1,6 @@
 ==========================================================
-คู่มืออัปเดตสำหรับโทรศัพท์ Android (rev-2.30.0 | r01)
-ไฟล์: baan-steak-patch-rev-2.30.0-r01-20261201-224525.zip
+คู่มืออัปเดตสำหรับโทรศัพท์ Android (rev-2.30.2 | r02)
+ไฟล์: baan-steak-patch-rev-2.30.2-r02-20261202-174205.zip
 ร้าน บ้าน สเต็กออนไลน์ (Baan Steak Online)
 Repository: https://github.com/yuttasasThai/baan-steak-online
 ==========================================================
@@ -8,7 +8,7 @@ Repository: https://github.com/yuttasasThai/baan-steak-online
 ✨ ไฟล์นี้สร้างขึ้นจากเบราว์เซอร์โดยตรง (Client-Side In-Memory ZIP)
 รับประกันว่าเป็นไฟล์ .zip แท้ 100% ไม่ใช่ .html
 
-ไฟล์ที่ได้รับการแก้ไขใน rev-2.30.0:
+ไฟล์ที่ได้รับการแก้ไขใน rev-2.30.2:
 1. [src/components] PromptPayPaymentModal.tsx - 📲💳 (ใหม่ v2.30.0) หน้าต่าง QR Code พร้อมเพย์ (แบบกำหนดยอดโอนเองได้) + เช็กสถานะ Payment Gateway + อัปโหลดสลิปอัตโนมัติ
 2. [src/utils] promptpayQr.ts - 🧾 (ใหม่ v2.30.0) ตัวสร้าง Thai EMVCo PromptPay QR Code มาตรฐาน CRC-16/CCITT (รองรับแบบไม่ล็อกยอดเพื่อกรอกยอดโอนเอง)
 3. [.] server.ts - ⚡🏷️ (อัปเดต v2.30.0) Payment Gateway API (/api/payments/*) + รันเลข Revision & รอบดาวน์โหลดในชื่อไฟล์ ZIP ทุกครั้ง
