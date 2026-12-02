@@ -281,6 +281,16 @@ export function App() {
   const prevPendingCountRef = useRef<number | null>(null);
   const hasSeededTransferKeysRef = useRef(false);
 
+  useEffect(() => {
+    return audioAlert.subscribeState(() => {
+      const enabled = audioAlert.isEnabled();
+      setIsSoundEnabled(enabled);
+      if (!enabled) {
+        audioAlert.stopRepeatingOrderAlert();
+      }
+    });
+  }, []);
+
   // Global real-time transfer payment received voice announcement ("เงินเข้าแล้ว ยอดโอน X บาท")
   // Placed before incoming-order loop so transfer speech gets priority when a paid transfer order arrives
   useEffect(() => {
@@ -332,15 +342,22 @@ export function App() {
 
       const amount = o.transferAmount ?? o.totalAmount;
       markTransferKeyAnnounced(posKey);
-      audioAlert.playTransferPaymentReceivedAlert({
+      const alertRes = audioAlert.playTransferPaymentReceivedAlert({
         amount,
         order: o,
         dedupKey: tKey,
       });
-      notify(
-        `💰 เงินเข้าแล้ว! ยอดโอน ฿${amount.toLocaleString()} (#${o.orderNumber})`,
-        'success'
-      );
+      if (alertRes.reason === 'disabled') {
+        notify(
+          `💰 เงินเข้าแล้ว! ยอดโอน ฿${amount.toLocaleString()} (#${o.orderNumber}) — 🔇 เสียงเตือนปิดอยู่ (กดปุ่มเปิดเสียงด้านบนเพื่อให้เครื่องพูดแจ้ง)`,
+          'info'
+        );
+      } else {
+        notify(
+          `💰 เงินเข้าแล้ว! ยอดโอน ฿${amount.toLocaleString()} (#${o.orderNumber})`,
+          'success'
+        );
+      }
     });
   }, [orders, ordersLoaded, currentView, isAdminLoggedIn]);
 
