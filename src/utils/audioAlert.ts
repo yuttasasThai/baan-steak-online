@@ -294,12 +294,70 @@ export function formatTransferReceivedSpeech(params: {
     : `เงินเข้าแล้ว ยอดโอน ${amountText} บาท`;
 }
 
+function generateTransferChimeWavDataUri(): string {
+  try {
+    const sampleRate = 16000;
+    const notes = [
+      { freq: 1046.5, start: 0.0, dur: 0.12 },
+      { freq: 1318.5, start: 0.1, dur: 0.12 },
+      { freq: 1567.98, start: 0.2, dur: 0.35 },
+    ];
+    const totalSec = 0.6;
+    const numSamples = Math.floor(sampleRate * totalSec);
+    const buffer = new ArrayBuffer(44 + numSamples * 2);
+    const view = new DataView(buffer);
+
+    const writeStr = (offset: number, s: string) => {
+      for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+    };
+
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + numSamples * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, numSamples * 2, true);
+
+    for (let i = 0; i < numSamples; i++) {
+      const t = i / sampleRate;
+      let sample = 0;
+      for (const n of notes) {
+        if (t >= n.start && t <= n.start + n.dur) {
+          const lt = t - n.start;
+          const env = Math.min(1, lt / 0.01) * Math.exp((-4.5 * lt) / n.dur);
+          sample += Math.sin(2 * Math.PI * n.freq * lt) * 0.45 * env;
+        }
+      }
+      const clamped = Math.max(-1, Math.min(1, sample));
+      view.setInt16(44 + i * 2, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+    }
+
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return `data:audio/wav;base64,${btoa(binary)}`;
+  } catch {
+    return '';
+  }
+}
+
 class AudioAlertService {
   private isAudioEnabled = true;
   private audioCtx: AudioContext | null = null;
   private isUnlocked = false;
   private voiceAudioElement: HTMLAudioElement | null = null;
   private backgroundLoopAudio: HTMLAudioElement | null = null;
+  private transferChimeAudio: HTMLAudioElement | null = null;
+  private transferChimeDataUri = '';
 
   // Background and Tab Flashing state
   private originalDocumentTitle = '';
@@ -311,6 +369,10 @@ class AudioAlertService {
   private pendingOrdersList: OrderSpeechTarget[] = [];
   private currentCycleIndex = 0;
   private transferAlertPriorityUntilMs = 0;
+  private activeUtterances = new Set<SpeechSynthesisUtterance>();
+  private hasPrimedSpeech = false;
+  private pendingSpeakTimer: ReturnType<typeof setTimeout> | null = null;
+  private stateListeners = new Set<() => void>();
 
   constructor() {
     try {
@@ -349,6 +411,27 @@ class AudioAlertService {
     }
   }
 
+  private notifyStateListeners(): void {
+    this.stateListeners.forEach((cb) => {
+      try {
+        cb();
+      } catch {
+        // ignore listener errors
+      }
+    });
+  }
+
+  public subscribeState(cb: () => void): () => void {
+    this.stateListeners.add(cb);
+    return () => {
+      this.stateListeners.delete(cb);
+    };
+  }
+
+  public isAudioUnlocked(): boolean {
+    return this.isUnlocked;
+  }
+
   public isEnabled(): boolean {
     return this.isAudioEnabled;
   }
@@ -360,6 +443,7 @@ class AudioAlertService {
     } catch {
       // ignore
     }
+    this.notifyStateListeners();
   }
 
   /**
@@ -381,6 +465,7 @@ class AudioAlertService {
 
   public unlock(): void {
     try {
+      const wasUnlocked = this.isUnlocked;
       const ctx = this.getAudioContext();
       if (ctx && ctx.state === 'suspended') {
         ctx.resume().catch(() => {});
@@ -397,12 +482,53 @@ class AudioAlertService {
         }
       }
 
+      if (!this.transferChimeDataUri && typeof window !== 'undefined') {
+        this.transferChimeDataUri = generateTransferChimeWavDataUri();
+      }
+      if (!this.transferChimeAudio && this.transferChimeDataUri && typeof window !== 'undefined') {
+        try {
+          const chimeEl = new Audio(this.transferChimeDataUri);
+          chimeEl.preload = 'auto';
+          this.transferChimeAudio = chimeEl;
+        } catch {
+          // ignore
+        }
+      }
+
+      // Pre-warm and prime SpeechSynthesis inside user gesture so Android Chrome allows async real-time alerts
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.getVoices();
+          if (window.speechSynthesis.paused) {
+            window.speechSynthesis.resume();
+          }
+          if (!this.hasPrimedSpeech && !window.speechSynthesis.speaking && !window.speechSynthesis.pending) {
+            this.hasPrimedSpeech = true;
+            const silentPrime = new SpeechSynthesisUtterance(' ');
+            silentPrime.lang = 'th-TH';
+            silentPrime.volume = 0;
+            silentPrime.rate = 2.0;
+            this.activeUtterances.add(silentPrime);
+            const cleanup = () => this.activeUtterances.delete(silentPrime);
+            silentPrime.onend = cleanup;
+            silentPrime.onerror = cleanup;
+            setTimeout(cleanup, 2000);
+            window.speechSynthesis.speak(silentPrime);
+          }
+        } catch {
+          // ignore
+        }
+      }
+
       // Request notification permission quietly on first user gesture
       if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
         Notification.requestPermission().catch(() => {});
       }
 
       this.isUnlocked = true;
+      if (!wasUnlocked) {
+        this.notifyStateListeners();
+      }
     } catch {
       // ignore
     }
@@ -427,18 +553,8 @@ class AudioAlertService {
     }
   }
 
-  /**
-   * Play alert tone: two-tone doorbell chime ('order'), snappy chime ('item'), or bright coin/transfer triple-ding ('transfer')
-   */
-  public playChime(variant: 'order' | 'item' | 'transfer' = 'order'): void {
-    const ctx = this.getAudioContext();
-    if (!ctx) return;
-
+  private scheduleChimeNotes(ctx: AudioContext, variant: 'order' | 'item' | 'transfer'): void {
     try {
-      if (ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
-      }
-
       const now = ctx.currentTime;
 
       if (variant === 'transfer') {
@@ -516,6 +632,30 @@ class AudioAlertService {
       gain2.connect(ctx.destination);
       osc2.start(now + 0.22);
       osc2.stop(now + 0.9);
+    } catch (err) {
+      console.warn('AudioContext chime error:', err);
+    }
+  }
+
+  /**
+   * Play alert tone: two-tone doorbell chime ('order'), snappy chime ('item'), or bright coin/transfer triple-ding ('transfer')
+   */
+  public playChime(variant: 'order' | 'item' | 'transfer' = 'order'): void {
+    const ctx = this.getAudioContext();
+    if (!ctx) return;
+
+    try {
+      if (ctx.state === 'suspended') {
+        ctx
+          .resume()
+          .then(() => {
+            this.scheduleChimeNotes(ctx, variant);
+          })
+          .catch(() => {});
+        return;
+      }
+
+      this.scheduleChimeNotes(ctx, variant);
     } catch (err) {
       console.warn('AudioContext chime error:', err);
     }
@@ -622,19 +762,27 @@ class AudioAlertService {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
 
     try {
+      const synth = window.speechSynthesis;
+      if (this.pendingSpeakTimer) {
+        clearTimeout(this.pendingSpeakTimer);
+        this.pendingSpeakTimer = null;
+      }
+
+      const wasBusy = synth.speaking || synth.pending;
       if (cancelPrevious) {
-        window.speechSynthesis.cancel();
+        synth.cancel();
       }
-      if (window.speechSynthesis.paused) {
-        window.speechSynthesis.resume();
+      if (synth.paused) {
+        synth.resume();
       }
+
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = 'th-TH';
       utterance.rate = 1.0;
       utterance.pitch = 1.05;
       utterance.volume = 1.0;
 
-      const voices = window.speechSynthesis.getVoices();
+      const voices = synth.getVoices();
       const thaiVoice = voices.find(
         (v) => v.lang.toLowerCase().includes('th') || v.name.toLowerCase().includes('thai')
       );
@@ -642,7 +790,27 @@ class AudioAlertService {
         utterance.voice = thaiVoice;
       }
 
-      window.speechSynthesis.speak(utterance);
+      // Hold reference so Android Chrome doesn't GC the utterance mid-speech
+      this.activeUtterances.add(utterance);
+      const release = () => this.activeUtterances.delete(utterance);
+      utterance.onend = release;
+      utterance.onerror = release;
+      setTimeout(release, 15000);
+
+      if (cancelPrevious && wasBusy) {
+        // Android Chrome drops utterances if speak() runs 0ms after cancel()
+        this.pendingSpeakTimer = setTimeout(() => {
+          this.pendingSpeakTimer = null;
+          try {
+            if (synth.paused) synth.resume();
+            synth.speak(utterance);
+          } catch {
+            release();
+          }
+        }, 65);
+      } else {
+        synth.speak(utterance);
+      }
       return true;
     } catch (err) {
       console.warn('SpeechSynthesis error:', err);
@@ -808,22 +976,56 @@ class AudioAlertService {
     order?: OrderSpeechTarget;
     dedupKey?: string;
     bypassEnabledCheck?: boolean;
-  }): { played: boolean; speechSupported: boolean; hasThaiVoice: boolean } {
+  }): {
+    played: boolean;
+    reason?: 'dedup' | 'disabled';
+    speechSupported: boolean;
+    hasThaiVoice: boolean;
+    isUnlocked: boolean;
+  } {
     const diag = this.getAudioDiagnostics();
     if (params.dedupKey) {
       if (hasTransferKeyAnnounced(params.dedupKey)) {
-        return { played: false, speechSupported: diag.speechSupported, hasThaiVoice: diag.hasThaiVoice };
+        return {
+          played: false,
+          reason: 'dedup',
+          speechSupported: diag.speechSupported,
+          hasThaiVoice: diag.hasThaiVoice,
+          isUnlocked: diag.isUnlocked,
+        };
       }
       markTransferKeyAnnounced(params.dedupKey);
     }
     if (!params.bypassEnabledCheck && !this.isAudioEnabled) {
-      return { played: false, speechSupported: diag.speechSupported, hasThaiVoice: diag.hasThaiVoice };
+      return {
+        played: false,
+        reason: 'disabled',
+        speechSupported: diag.speechSupported,
+        hasThaiVoice: diag.hasThaiVoice,
+        isUnlocked: diag.isUnlocked,
+      };
     }
 
     // Reserve priority window so incoming-order loop or accept-button cancel does not swallow this announcement
-    this.transferAlertPriorityUntilMs = Date.now() + 4500;
+    this.transferAlertPriorityUntilMs = Date.now() + 6500;
     this.unlock();
     this.playChime('transfer');
+
+    // Play HTML5 WAV chime fallback as well so background Chrome tabs / locked Android screens still emit chime
+    try {
+      if (!this.transferChimeDataUri && typeof window !== 'undefined') {
+        this.transferChimeDataUri = generateTransferChimeWavDataUri();
+      }
+      if (this.transferChimeAudio || this.transferChimeDataUri) {
+        const el = this.transferChimeAudio || new Audio(this.transferChimeDataUri);
+        this.transferChimeAudio = el;
+        el.currentTime = 0;
+        el.volume = 0.85;
+        el.play().catch(() => {});
+      }
+    } catch {
+      // non-fatal fallback
+    }
 
     const speechText = formatTransferReceivedSpeech({
       amount: params.amount,
@@ -837,13 +1039,14 @@ class AudioAlertService {
     );
 
     setTimeout(() => {
-      this.speakText(speechText, false);
+      this.speakText(speechText, true);
     }, 340);
 
     return {
       played: true,
       speechSupported: diag.speechSupported,
       hasThaiVoice: diag.hasThaiVoice,
+      isUnlocked: true,
     };
   }
 
