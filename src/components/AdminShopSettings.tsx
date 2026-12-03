@@ -157,6 +157,9 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
     isOmiseTestMode: boolean;
     slipVerifyConfigured: boolean;
     slipVerifyProvider: 'slipok' | 'thunder' | null;
+    slipOkKeyPresent?: boolean;
+    slipOkUrlPresent?: boolean;
+    slipOkPartialMissing?: boolean;
     webhookConfigured: boolean;
     webhookEndpointPath: string;
   } | null>(null);
@@ -1333,13 +1336,35 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
               </p>
             </div>
 
-            <div className={`p-3 rounded-xl border ${gatewayEnvStatus?.slipVerifyConfigured ? 'bg-emerald-50 border-emerald-200' : 'bg-stone-50 border-stone-200'}`}>
-              <div className="font-black text-stone-900 flex items-center justify-between">
+            <div
+              className={`p-3 rounded-xl border ${
+                gatewayEnvStatus?.slipVerifyConfigured
+                  ? 'bg-emerald-50 border-emerald-200'
+                  : gatewayEnvStatus?.slipOkPartialMissing
+                  ? 'bg-amber-50 border-amber-300'
+                  : 'bg-stone-50 border-stone-200'
+              }`}
+            >
+              <div className="font-black text-stone-900 flex items-center justify-between gap-1">
                 <span>3. ตรวจสลิป (SlipOK/Thunder)</span>
-                <span>{gatewayEnvStatus?.slipVerifyConfigured ? `🟢 ${gatewayEnvStatus.slipVerifyProvider}` : '⚪ ยังไม่เชื่อม'}</span>
+                <span className="shrink-0">
+                  {gatewayEnvStatus?.slipVerifyConfigured
+                    ? `🟢 ${gatewayEnvStatus.slipVerifyProvider}`
+                    : gatewayEnvStatus?.slipOkPartialMissing
+                    ? gatewayEnvStatus.slipOkKeyPresent && !gatewayEnvStatus.slipOkUrlPresent
+                      ? '🟡 ขาด URL สาขา'
+                      : '🟡 ขาด API Key'
+                    : '⚪ ยังไม่เชื่อม'}
+                </span>
               </div>
-              <p className="text-[11px] text-stone-600 mt-1">
-                ตั้งค่า <code className="font-mono bg-white px-1 rounded">SLIPOK_API_KEY</code> หรือ <code className="font-mono bg-white px-1 rounded">THUNDER_API_KEY</code> ใน Secrets
+              <p className="text-[11px] text-stone-600 mt-1 leading-relaxed">
+                ตั้งค่า <code className="font-mono bg-white px-1 rounded">SLIPOK_API_KEY</code> +{' '}
+                <code className="font-mono bg-white px-1 rounded">SLIPOK_API_URL</code> (หรือ{' '}
+                <code className="font-mono bg-white px-1 rounded">THUNDER_API_KEY</code>) ใน Vercel → Settings →{' '}
+                <strong>Environment Variables</strong>
+              </p>
+              <p className="text-[10px] text-stone-500 mt-1 font-mono break-all">
+                URL สาขา: https://api.slipok.com/api/line/apikey/รหัสสาขา
               </p>
             </div>
           </div>

@@ -53,18 +53,16 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     setIsLoading(true);
     setErrorMessage(null);
 
-    // 1. Instant check for Master PIN (0850451606)
-    if (cleanPin === MASTER_PIN) {
-      performLogin();
-      return;
-    }
-
-    // 2. Also try backend server API if running on Node environment
+    // 1. Try backend server API first so we receive a server-signed HMAC bearer token
+    //    (required for /api/payments/test-confirm on both Node & Vercel serverless)
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 2500) : null;
     try {
       const response = await fetch('/api/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pin: cleanPin }),
+        ...(controller ? { signal: controller.signal } : {}),
       });
 
       if (response.ok) {
@@ -78,7 +76,15 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
         }
       }
     } catch {
-      // Backend not running (e.g. Vercel static SPA)
+      // Backend unreachable or timed out; fall back below for Master PIN
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+
+    // 2. Fallback check for Master PIN when API backend is unavailable
+    if (cleanPin === MASTER_PIN) {
+      performLogin();
+      return;
     }
 
     setErrorMessage('รหัส PIN ไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง');
