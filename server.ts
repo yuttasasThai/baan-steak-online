@@ -5,7 +5,7 @@ import path from 'path';
 import crypto from 'crypto';
 import fs from 'fs';
 import JSZip from 'jszip';
-import { registerSharedApiRoutes } from './src/server/apiRoutes';
+import { registerSharedApiRoutes } from './api/_apiRoutes.js';
 
 const app = express();
 const envPort = Number(process.env.PORT);

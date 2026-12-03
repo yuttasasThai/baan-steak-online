@@ -1,6 +1,6 @@
 ==========================================================
-คู่มืออัปเดตสำหรับโทรศัพท์ Android (rev-2.30.3 | r04)
-ไฟล์: baan-steak-patch-rev-2.30.3-r04-20261203-173242.zip
+คู่มืออัปเดตสำหรับโทรศัพท์ Android (rev-2.30.4 | r05)
+ไฟล์: baan-steak-patch-rev-2.30.4-r05-20261203-200207.zip
 ร้าน บ้าน สเต็กออนไลน์ (Baan Steak Online)
 Repository: https://github.com/yuttasasThai/baan-steak-online
 ==========================================================
@@ -8,14 +8,14 @@ Repository: https://github.com/yuttasasThai/baan-steak-online
 ✨ ไฟล์นี้สร้างขึ้นจากเบราว์เซอร์โดยตรง (Client-Side In-Memory ZIP)
 รับประกันว่าเป็นไฟล์ .zip แท้ 100% ไม่ใช่ .html
 
-ไฟล์ที่ได้รับการแก้ไขใน rev-2.30.3:
-1. [api] index.ts - ⚡ (ใหม่ v2.30.3) ตัวรับ API บน Vercel Serverless ให้ SlipOK / Omise / แจ้งเตือน LINE ทำงานบน baan-steak-online.vercel.app ได้จริง
-2. [src/server] apiRoutes.ts - 🧾🔐 (ใหม่ v2.30.3) รวม API ตรวจสลิป SlipOK (รองรับใส่ URL เต็มหรือเลขสาขา), Payment Gateway และโทเค็น HMAC สำหรับ Vercel
-3. [.] vercel.json - 🔀 (อัปเดต v2.30.3) แยกเส้นทาง /api/* ส่งเข้า Vercel Serverless Function แทนการส่งกลับหน้า index.html
-4. [src/components] AdminLoginModal.tsx - 🔐 (อัปเดต v2.30.3) ขอโทเค็น HMAC จากเซิร์ฟเวอร์เมื่อเข้าระบบ Admin (รองรับทดสอบจำลอง Gateway ทั้งบน Vercel และ Node)
-5. [src/components] PromptPayPaymentModal.tsx - 📲💳 (v2.30.0) หน้าต่าง QR Code พร้อมเพย์ (แบบกำหนดยอดโอนเองได้) + เช็กสถานะ Payment Gateway + อัปโหลดสลิปอัตโนมัติ
-6. [src/utils] promptpayQr.ts - 🧾 (v2.30.0) ตัวสร้าง Thai EMVCo PromptPay QR Code มาตรฐาน CRC-16/CCITT (รองรับแบบไม่ล็อกยอดเพื่อกรอกยอดโอนเอง)
-7. [.] server.ts - ⚡🏷️ (อัปเดต v2.30.3) ใช้ Route กลางจาก src/server/apiRoutes.ts + รวมโฟลเดอร์ api/ ในไฟล์ Patch ZIP
+ไฟล์ที่ได้รับการแก้ไขใน rev-2.30.4:
+1. [api] index.ts - ⚡ (อัปเดต v2.30.4) ตัวรับ API บน Vercel Serverless (แก้การอ้างอิงไฟล์สำหรับ Node ESM บน Vercel ให้ทำงาน 100%)
+2. [api] _apiRoutes.ts - 🧾🔐 (ย้ายใหม่ v2.30.4) รวม API ตรวจสลิป SlipOK, Payment Gateway และโทเค็น HMAC ไว้ใน api/ เพื่อให้ Vercel รวมไฟล์อัตโนมัติไม่ตกหล่น
+3. [.] vercel.json - 🔀 (อัปเดต v2.30.4) ส่ง /api/* เข้า /api โดยตรงเพื่อให้ Vercel Serverless Function ทำงานครบทุกเส้นทาง
+4. [src/components] AdminLoginModal.tsx - 🔐 (v2.30.3) ขอโทเค็น HMAC จากเซิร์ฟเวอร์เมื่อเข้าระบบ Admin (รองรับทดสอบจำลอง Gateway ทั้งบน Vercel และ Node)
+5. [src/components] PromptPayPaymentModal.tsx - 📲💳 หน้าต่าง QR Code พร้อมเพย์ (แบบกำหนดยอดโอนเองได้) + เช็กสถานะ Payment Gateway + อัปโหลดสลิปอัตโนมัติ
+6. [src/utils] promptpayQr.ts - 🧾 ตัวสร้าง Thai EMVCo PromptPay QR Code มาตรฐาน CRC-16/CCITT (รองรับแบบไม่ล็อกยอดเพื่อกรอกยอดโอนเอง)
+7. [.] server.ts - ⚡🏷️ (อัปเดต v2.30.4) ใช้ Route กลางจาก api/_apiRoutes.ts + รวมโฟลเดอร์ api/ ในไฟล์ Patch ZIP
 8. [src/utils] stockUtils.ts - 📦 (ใหม่ v2.29.0) ตัวช่วยคำนวณสถานะสต๊อกคงเหลือ จำกัดจำนวนสั่งสูงสุด และตัดสต๊อกอัตโนมัติเมื่อสั่งซื้อ
 9. [src/utils] orderPrepUtils.ts - ⏱️ (อัปเดต v2.28.9) คำนวณเวลาเตรียมอาหาร (รวมหมวดสปาเก็ตตี้) ประเมิน SLA และตัวช่วยตรวจสอบรายการที่ถูกยกเลิก
 10. [src/services] menuService.ts - 📦💰 (อัปเดต v2.29.0) ตัดสต๊อกอัตโนมัติ/คืนสต๊อกเมื่อยกเลิก/ปิดเมนูอัตโนมัติเมื่อเหลือ 0 ด้วย Transaction + ยืนยันการโอนชำระ
@@ -35,14 +35,14 @@ Repository: https://github.com/yuttasasThai/baan-steak-online
 24. [src/components] AdminCreateOrderModal.tsx - 🧾📦 (อัปเดต v2.29.0) คีย์ออเดอร์ POS รองรับคุมสต๊อกรายเมนูและเลือกโอนชำระพร้อมเสียงเตือนเงินเข้า
 25. [src/components] AdminMenuManager.tsx - 📦 (อัปเดต v2.29.0) ปุ่มคีย์เพิ่ม/ลดสต๊อกรายเมนู (-1 / +1) และตัวกรองเมนูนับสต๊อก/สต๊อกหมด
 26. [src/components] MenuFormModal.tsx - 📦 (อัปเดต v2.29.0) ตั้งค่าเปิด-ปิดนับสต๊อกและกำหนดจำนวนคงเหลือรายเมนู พร้อมปิดเมนูอัตโนมัติเมื่อเป็น 0
-27. [src/components] AdminShopSettings.tsx - 🏦🔊 (อัปเดต v2.30.3) แสดงสถานะ SLIPOK_API_KEY / SLIPOK_API_URL ที่ชัดเจน พร้อมคำแนะนำหน้า Environment Variables บน Vercel
-28. [src/components] OrderReceiptModal.tsx - 🧾 (อัปเดต v2.29.0) แสดงวิธีชำระเงินสด/โอนชำระและยอดโอนในใบเสร็จทั้งแบบพิมพ์และคัดลอกข้อความ
+27. [src/components] AdminShopSettings.tsx - 🏦🔍 (อัปเดต v2.30.4) เพิ่มตัวตรวจสาเหตุ API / คีย์บน Vercel แบบละเอียด พร้อมปุ่มกดเช็กสถานะ SlipOK ใหม่ทันที
+28. [src/components] OrderReceiptModal.tsx - 🧾 แสดงวิธีชำระเงินสด/โอนชำระและยอดโอนในใบเสร็จทั้งแบบพิมพ์และคัดลอกข้อความ
 29. [src/components] AdminDailyExpensesManager.tsx - 📊 ตารางรายจ่ายประจำวัน + ปรับแถบเลือกวันที่ให้พอดีจอมือถือ
-30. [src] types.ts - 🧬 (อัปเดต v2.29.0) เพิ่มฟิลด์การชำระเงิน (paymentMethod, paymentStatus, transferAmount) และสต๊อกเมนู (trackStock, stockCount)
-31. [.] firebase-blueprint.json - 🗄️ (อัปเดต v2.29.0) อัปเดต Schema ข้อมูลการโอนชำระและสต๊อกเมนู
-32. [src] revisionInfo.ts - 🏷️ (อัปเดต v2.30.3) อัปเดตเลขเวอร์ชันเป็น 2.30.3 และประวัติการอัปเดต Vercel API & SlipOK
-33. [.] package.json - 📦 ซิงก์เวอร์ชัน 2.30.3 + คงค่า dependencies ให้ Vercel/Vite Build ผ่านสมบูรณ์
-34. [src/components] AdminSourceCodeExporter.tsx - 📱🏷️ (อัปเดต v2.30.3) รวมโฟลเดอร์ api/ เข้า Patch ZIP และอัปเดตรายการไฟล์ v2.30.3
+30. [src] types.ts - 🧬 เพิ่มฟิลด์การชำระเงิน (paymentMethod, paymentStatus, transferAmount) และสต๊อกเมนู (trackStock, stockCount)
+31. [.] firebase-blueprint.json - 🗄️ อัปเดต Schema ข้อมูลการโอนชำระและสต๊อกเมนู
+32. [src] revisionInfo.ts - 🏷️ (อัปเดต v2.30.4) อัปเดตเลขเวอร์ชันเป็น 2.30.4 และประวัติการแก้ Vercel ESM & SlipOK Diagnostics
+33. [.] package.json - 📦 ซิงก์เวอร์ชัน 2.30.4 + คงค่า dependencies ให้ Vercel/Vite Build ผ่านสมบูรณ์
+34. [src/components] AdminSourceCodeExporter.tsx - 📱🏷️ (อัปเดต v2.30.4) อัปเดตรายการไฟล์ api/_apiRoutes.ts และเวอร์ชัน 2.30.4
 
 วิธีอัปเดตผ่านโทรศัพท์ Android:
 1. แตกไฟล์ ZIP นี้ในแอป "ไฟล์ (Files)" ของเครื่องมือถือ
