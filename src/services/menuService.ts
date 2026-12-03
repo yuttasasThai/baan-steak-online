@@ -5,6 +5,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -1005,13 +1006,31 @@ export function subscribeCategories(
   );
 }
 
-// Subscribe Orders
+const ORDERS_CACHE_STORAGE_KEY = 'baan_steak_orders_backup_v1';
+
+export function getCachedOrdersBackup(): Order[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(ORDERS_CACHE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as Order[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+// Subscribe Orders (supports optional limitCount on customer view to reduce daily Firestore reads)
 export function subscribeOrders(
   onUpdate: (orders: Order[]) => void,
-  onError?: (err: unknown) => void
+  onError?: (err: unknown) => void,
+  options?: { limitCount?: number; cacheToLocalStorage?: boolean }
 ): () => void {
   const ordersRef = collection(db, 'orders');
-  const q = query(ordersRef, orderBy('createdAt', 'desc'));
+  const q =
+    options?.limitCount && options.limitCount > 0
+      ? query(ordersRef, orderBy('createdAt', 'desc'), limit(options.limitCount))
+      : query(ordersRef, orderBy('createdAt', 'desc'));
 
   return onSnapshot(
     q,
@@ -1107,6 +1126,13 @@ export function subscribeOrders(
           paymentQrPayload: typeof data.paymentQrPayload === 'string' ? data.paymentQrPayload : undefined,
         });
       });
+      if (options?.cacheToLocalStorage && orders.length > 0 && typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(ORDERS_CACHE_STORAGE_KEY, JSON.stringify(orders.slice(0, 300)));
+        } catch {
+          // ignore localStorage quota overflow
+        }
+      }
       onUpdate(orders);
     },
     (error) => {
@@ -3658,11 +3684,28 @@ export async function ensureSpaghettiCategoryOnce(): Promise<{
     return spaghettiMigrationInFlight;
   }
 
+  if (typeof window !== 'undefined') {
+    try {
+      if (window.localStorage.getItem('baan_steak_spaghetti_initialized_v1') === '1') {
+        return { addedCategory: false, reclassifiedCount: 0 };
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   spaghettiMigrationInFlight = (async () => {
     try {
       const shopRef = doc(db, 'settings', 'shop');
       const shopSnap = await getDoc(shopRef);
       if (shopSnap.exists() && shopSnap.data()?.spaghettiCategoryInitialized === true) {
+        if (typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem('baan_steak_spaghetti_initialized_v1', '1');
+          } catch {
+            // ignore
+          }
+        }
         return { addedCategory: false, reclassifiedCount: 0 };
       }
 
@@ -3697,6 +3740,13 @@ export async function ensureSpaghettiCategoryOnce(): Promise<{
       }
 
       await setDoc(shopRef, { spaghettiCategoryInitialized: true }, { merge: true });
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem('baan_steak_spaghetti_initialized_v1', '1');
+        } catch {
+          // ignore
+        }
+      }
       return { addedCategory, reclassifiedCount };
     } catch (err) {
       console.warn('ensureSpaghettiCategoryOnce warning:', err);
