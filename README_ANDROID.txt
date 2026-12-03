@@ -1,6 +1,6 @@
 ==========================================================
-คู่มืออัปเดตสำหรับโทรศัพท์ Android (rev-2.30.4 | r05)
-ไฟล์: baan-steak-patch-rev-2.30.4-r05-20261203-200207.zip
+คู่มืออัปเดตสำหรับโทรศัพท์ Android (rev-2.30.5 | r06)
+ไฟล์: baan-steak-patch-rev-2.30.5-r06-20261204-001248.zip
 ร้าน บ้าน สเต็กออนไลน์ (Baan Steak Online)
 Repository: https://github.com/yuttasasThai/baan-steak-online
 ==========================================================
@@ -8,7 +8,7 @@ Repository: https://github.com/yuttasasThai/baan-steak-online
 ✨ ไฟล์นี้สร้างขึ้นจากเบราว์เซอร์โดยตรง (Client-Side In-Memory ZIP)
 รับประกันว่าเป็นไฟล์ .zip แท้ 100% ไม่ใช่ .html
 
-ไฟล์ที่ได้รับการแก้ไขใน rev-2.30.4:
+ไฟล์ที่ได้รับการแก้ไขใน rev-2.30.5:
 1. [api] index.ts - ⚡ (อัปเดต v2.30.4) ตัวรับ API บน Vercel Serverless (แก้การอ้างอิงไฟล์สำหรับ Node ESM บน Vercel ให้ทำงาน 100%)
 2. [api] _apiRoutes.ts - 🧾🔐 (ย้ายใหม่ v2.30.4) รวม API ตรวจสลิป SlipOK, Payment Gateway และโทเค็น HMAC ไว้ใน api/ เพื่อให้ Vercel รวมไฟล์อัตโนมัติไม่ตกหล่น
 3. [.] vercel.json - 🔀 (อัปเดต v2.30.4) ส่ง /api/* เข้า /api โดยตรงเพื่อให้ Vercel Serverless Function ทำงานครบทุกเส้นทาง
@@ -18,7 +18,7 @@ Repository: https://github.com/yuttasasThai/baan-steak-online
 7. [.] server.ts - ⚡🏷️ (อัปเดต v2.30.4) ใช้ Route กลางจาก api/_apiRoutes.ts + รวมโฟลเดอร์ api/ ในไฟล์ Patch ZIP
 8. [src/utils] stockUtils.ts - 📦 (ใหม่ v2.29.0) ตัวช่วยคำนวณสถานะสต๊อกคงเหลือ จำกัดจำนวนสั่งสูงสุด และตัดสต๊อกอัตโนมัติเมื่อสั่งซื้อ
 9. [src/utils] orderPrepUtils.ts - ⏱️ (อัปเดต v2.28.9) คำนวณเวลาเตรียมอาหาร (รวมหมวดสปาเก็ตตี้) ประเมิน SLA และตัวช่วยตรวจสอบรายการที่ถูกยกเลิก
-10. [src/services] menuService.ts - 📦💰 (อัปเดต v2.29.0) ตัดสต๊อกอัตโนมัติ/คืนสต๊อกเมื่อยกเลิก/ปิดเมนูอัตโนมัติเมื่อเหลือ 0 ด้วย Transaction + ยืนยันการโอนชำระ
+10. [src/services] menuService.ts - 💾⚡ (อัปเดต v2.30.5) รองรับจำกัดจำนวนออเดอร์ฝั่งลูกค้า ลดโควตาอ่าน Firestore + แคชสำรองออเดอร์ในเครื่อง
 11. [.] firestore.rules - 🛡️ (อัปเดต v2.28.6) ล็อกฐานข้อมูลห้ามแท็บเก่าสร้างเมนูเริ่มต้น (menu_seed/menu_drink/menu_00) และห้ามรีเซ็ตจำนวนโต๊ะเป็น 8 โต๊ะ
 12. [src/components] OrderStatusModal.tsx - 🎯 (อัปเดต v2.28.4) ปิดปุ่มย้อนกลับอย่างเข้มงวด + แสดงสถานะออเดอร์หลักที่ขยับตามรายเมนูอัตโนมัติ
 13. [src/components] TableDetailModal.tsx - 🍽️ (อัปเดต v2.28.4) ปิดปุ่มย้อนกลับในหน้าจัดการโต๊ะ + แสดงสถานะออเดอร์หลักที่ขยับตามรายเมนูอัตโนมัติ
@@ -27,7 +27,7 @@ Repository: https://github.com/yuttasasThai/baan-steak-online
 16. [src/components] CheckBillModal.tsx - 💰📲 (อัปเดต v2.29.0) เลือกวิธีชำระเงินสด/โอนชำระ + ปรับยอดโอน + เสียงเตือนเงินเข้า + คุมสต๊อกตอนเพิ่มเมนู
 17. [src/components] CircularStatusStepper.tsx - 🆕 ไอคอนสถานะออเดอร์วงกลมทรงทันสมัย (รับออเดอร์ / กำลังทำ / พร้อมเสิร์ฟ / เช็คบิล) + ป้ายสรุปภาพรวมความคืบหน้ารายเมนู
 18. [.] index.html - 📱 ปรับสีพื้นหลังหลักและ overflow-x-clip ป้องกันขอบดำล้นจอแอดมินบนมือถือ
-19. [src] App.tsx - 🔊💰 (อัปเดต v2.29.0) ตัวดักฟังออเดอร์โอนชำระแบบเรียลไทม์เพื่อเล่นเสียง "เงินเข้าแล้ว ยอดโอน X บาท" ทันทีในฝั่งร้าน
+19. [src] App.tsx - ⚡🛡️ (อัปเดต v2.30.5) แยกการดึงข้อมูลฝั่งลูกค้า/Admin ลดโควตาอ่าน ~90% + แสดงแบนเนอร์และแคชสำรองเมื่อโควตาเต็ม
 20. [src/components] CustomerWebsite.tsx - 📲📦 (อัปเดต v2.29.0) เลือกโอนชำระ/แจ้งโอนทันทีในหน้าติดตามออเดอร์ + แสดงสต๊อกคงเหลือและจำกัดจำนวนสั่งตามสต๊อกจริง
 21. [src/components] CustomerAppendOrderModal.tsx - 📦 (อัปเดต v2.29.0) แสดงจำนวนสต๊อกคงเหลือและป้องกันสั่งเพิ่มเกินสต๊อกที่มีจริง
 22. [src/components] AdminOrdersManager.tsx - 📲 (อัปเดต v2.29.0) ป้ายสถานะการชำระเงินสด/โอนแล้ว + ปุ่มยืนยันยอดโอนเข้าพร้อมเสียงพูดเตือน
@@ -40,9 +40,10 @@ Repository: https://github.com/yuttasasThai/baan-steak-online
 29. [src/components] AdminDailyExpensesManager.tsx - 📊 ตารางรายจ่ายประจำวัน + ปรับแถบเลือกวันที่ให้พอดีจอมือถือ
 30. [src] types.ts - 🧬 เพิ่มฟิลด์การชำระเงิน (paymentMethod, paymentStatus, transferAmount) และสต๊อกเมนู (trackStock, stockCount)
 31. [.] firebase-blueprint.json - 🗄️ อัปเดต Schema ข้อมูลการโอนชำระและสต๊อกเมนู
-32. [src] revisionInfo.ts - 🏷️ (อัปเดต v2.30.4) อัปเดตเลขเวอร์ชันเป็น 2.30.4 และประวัติการแก้ Vercel ESM & SlipOK Diagnostics
-33. [.] package.json - 📦 ซิงก์เวอร์ชัน 2.30.4 + คงค่า dependencies ให้ Vercel/Vite Build ผ่านสมบูรณ์
-34. [src/components] AdminSourceCodeExporter.tsx - 📱🏷️ (อัปเดต v2.30.4) อัปเดตรายการไฟล์ api/_apiRoutes.ts และเวอร์ชัน 2.30.4
+32. [src] firebase.ts - 💾 (อัปเดต v2.30.5) เปิดใช้ Firestore Persistent Local Cache (IndexedDB) + ตรวจจับ Quota Exceeded อัตโนมัติ
+33. [src] revisionInfo.ts - 🏷️ (อัปเดต v2.30.5) อัปเดตเลขเวอร์ชันเป็น 2.30.5 และประวัติการเพิ่มแคชลดโควตา Firestore
+34. [.] package.json - 📦 ซิงก์เวอร์ชัน 2.30.5 + คงค่า dependencies ให้ Vercel/Vite Build ผ่านสมบูรณ์
+35. [src/components] AdminSourceCodeExporter.tsx - 📱🏷️ (อัปเดต v2.30.5) อัปเดตรายการไฟล์และเวอร์ชัน 2.30.5
 
 วิธีอัปเดตผ่านโทรศัพท์ Android:
 1. แตกไฟล์ ZIP นี้ในแอป "ไฟล์ (Files)" ของเครื่องมือถือ
