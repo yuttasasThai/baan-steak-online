@@ -8,8 +8,8 @@ export interface RevisionRecord {
 }
 
 export const CURRENT_REVISION: RevisionRecord = {
-  version: '2.30.2',
-  revisionCode: 'rev-2.30.2',
+  version: '2.30.3',
+  revisionCode: 'rev-2.30.3',
   buildTimestamp: new Date().toISOString(),
   formattedDateTh: new Intl.DateTimeFormat('th-TH', {
     dateStyle: 'medium',
@@ -17,12 +17,12 @@ export const CURRENT_REVISION: RevisionRecord = {
     timeZone: 'Asia/Bangkok',
   }).format(new Date()),
   description:
-    'เวอร์ชัน 2.30.2: ปรับหน้าจอเงินเข้าให้แสดงเฉพาะยอดเงินเข้าและรายการที่โอนแล้ว + เพิ่มเสียงกระดิ่ง WAV สำรองบน Chrome มือถือ ป้ายแตะปลดล็อกเสียงเบราว์เซอร์ และซิงค์สถานะเสียง (rev-2.30.2)',
+    'เวอร์ชัน 2.30.3: เพิ่ม Vercel Serverless API (/api/index.ts) และแก้ไข vercel.json ให้ตรวจสลิป SlipOK/Omise API ทำงานบน Vercel ได้จริง + รองรับใส่รหัสสาขา SlipOK (rev-2.30.3)',
   features: [
-    '💰 หน้าจอยอดเงินโอนเข้าแล้วแบบเรียลไทม์ใต้ตารางโต๊ะ (แสดงเฉพาะเงินเข้าและยอดรวม ดูง่ายไม่รก)',
-    '🔊 แก้ไขเสียงเตือนโอนจริงไม่ดัง: ซิงค์สถานะเสียง, เพิ่มป้ายแตะปลดล็อกเสียง Chrome 1 ครั้ง, เพิ่มไฟล์เสียงกระดิ่งสำรองสำหรับแท็บเบื้องหลัง และแจ้งเตือนตรงไปตรงมาเมื่อยังไม่เชื่อมคีย์ Gateway/ตรวจสลิป',
-    '📲💳 QR Code พร้อมเพย์กำหนดยอดโอนเอง + เชื่อมต่อ Payment Gateway (Omise / SlipOK / Thunder / Webhook)',
-    '🏷️ รันเลข Revision (rev-2.30.2) และหมายเลขรอบดาวน์โหลดในชื่อไฟล์ ZIP อัตโนมัติ',
+    '⚡ เพิ่ม Vercel Serverless API (/api/index.ts + src/server/apiRoutes.ts) และแยก /api/* ออกจากหน้า SPA ใน vercel.json ให้ตรวจสลิป SlipOK/Omise ทำงานบน baan-steak-online.vercel.app ได้จริง',
+    '🧾 รองรับตั้งค่า SLIPOK_API_URL ทั้งแบบเต็ม (https://api.slipok.com/api/line/apikey/รหัสสาขา) และแบบใส่เฉพาะตัวเลขรหัสสาขา พร้อมแจ้งเตือนสถานะเมื่อคีย์ไม่ครบ',
+    '🔐 เข้าสู่ระบบ Admin รับโทเค็น HMAC จากเซิร์ฟเวอร์อัตโนมัติ (ทดสอบจำลอง Gateway ได้ทั้งบน Vercel และ Node)',
+    '🏷️ รันเลข Revision (rev-2.30.3) และหมายเลขรอบดาวน์โหลดในชื่อไฟล์ ZIP อัตโนมัติ',
   ],
 };
 
