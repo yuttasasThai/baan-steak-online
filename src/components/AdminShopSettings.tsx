@@ -22,6 +22,7 @@ import {
   MessageCircle,
   PhoneCall,
   QrCode,
+  RefreshCw,
   Save,
   Send,
   ShieldCheck,
@@ -163,14 +164,65 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
     webhookConfigured: boolean;
     webhookEndpointPath: string;
   } | null>(null);
+  const [gatewayCheckState, setGatewayCheckState] = useState<
+    'loading' | 'ok' | 'no_backend' | 'server_error'
+  >('loading');
+
+  const fetchGatewayConfigStatus = async (showToast = false) => {
+    setGatewayCheckState('loading');
+    try {
+      const r = await fetch(`/api/payments/gateway-config?t=${Date.now()}`, {
+        cache: 'no-store',
+      });
+      const ct = (r.headers.get('content-type') || '').toLowerCase();
+      if (!r.ok) {
+        setGatewayCheckState(r.status === 404 ? 'no_backend' : 'server_error');
+        if (showToast) {
+          onNotify(
+            r.status === 404
+              ? 'ยังไม่พบ /api บน Vercel กรุณาอัปโหลด api/index.ts, api/_apiRoutes.ts และ vercel.json'
+              : `Server API ตอบกลับรหัส ${r.status} กรุณาตรวจสอบ Vercel Function Logs`,
+            'error'
+          );
+        }
+        return;
+      }
+      if (!ct.includes('application/json')) {
+        setGatewayCheckState('no_backend');
+        if (showToast) {
+          onNotify(
+            'Vercel ยังส่งหน้าเว็บแทน API — กรุณาอัปโหลด vercel.json, api/index.ts และ api/_apiRoutes.ts ล่าสุดขึ้น GitHub',
+            'error'
+          );
+        }
+        return;
+      }
+      const data = await r.json();
+      if (data?.success) {
+        setGatewayEnvStatus(data);
+        setGatewayCheckState('ok');
+        if (showToast) {
+          onNotify(
+            data.slipVerifyConfigured
+              ? `🟢 เชื่อมต่อระบบตรวจสลิป (${data.slipVerifyProvider}) สำเร็จแล้ว!`
+              : 'API ทำงานแล้ว แต่ยังไม่พบคีย์ SLIPOK_API_KEY / SLIPOK_API_URL บน Production (ลองตรวจและกด Redeploy)',
+            data.slipVerifyConfigured ? 'success' : 'info'
+          );
+        }
+      } else {
+        setGatewayCheckState('server_error');
+      }
+    } catch {
+      setGatewayCheckState('no_backend');
+      if (showToast) {
+        onNotify('ไม่สามารถเชื่อมต่อ /api/payments/gateway-config ได้', 'error');
+      }
+    }
+  };
 
   useEffect(() => {
-    fetch('/api/payments/gateway-config')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.success) setGatewayEnvStatus(data);
-      })
-      .catch(() => {});
+    void fetchGatewayConfigStatus(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -1338,7 +1390,9 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
 
             <div
               className={`p-3 rounded-xl border ${
-                gatewayEnvStatus?.slipVerifyConfigured
+                gatewayCheckState === 'no_backend' || gatewayCheckState === 'server_error'
+                  ? 'bg-rose-50 border-rose-300'
+                  : gatewayEnvStatus?.slipVerifyConfigured
                   ? 'bg-emerald-50 border-emerald-200'
                   : gatewayEnvStatus?.slipOkPartialMissing
                   ? 'bg-amber-50 border-amber-300'
@@ -1348,24 +1402,56 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
               <div className="font-black text-stone-900 flex items-center justify-between gap-1">
                 <span>3. ตรวจสลิป (SlipOK/Thunder)</span>
                 <span className="shrink-0">
-                  {gatewayEnvStatus?.slipVerifyConfigured
+                  {gatewayCheckState === 'loading'
+                    ? '⏳ กำลังตรวจ...'
+                    : gatewayCheckState === 'no_backend'
+                    ? '🔴 ไม่พบ /api'
+                    : gatewayCheckState === 'server_error'
+                    ? '🔴 API ขัดข้อง'
+                    : gatewayEnvStatus?.slipVerifyConfigured
                     ? `🟢 ${gatewayEnvStatus.slipVerifyProvider}`
                     : gatewayEnvStatus?.slipOkPartialMissing
                     ? gatewayEnvStatus.slipOkKeyPresent && !gatewayEnvStatus.slipOkUrlPresent
                       ? '🟡 ขาด URL สาขา'
                       : '🟡 ขาด API Key'
-                    : '⚪ ยังไม่เชื่อม'}
+                    : '⚪ ยังไม่พบคีย์'}
                 </span>
               </div>
               <p className="text-[11px] text-stone-600 mt-1 leading-relaxed">
-                ตั้งค่า <code className="font-mono bg-white px-1 rounded">SLIPOK_API_KEY</code> +{' '}
-                <code className="font-mono bg-white px-1 rounded">SLIPOK_API_URL</code> (หรือ{' '}
-                <code className="font-mono bg-white px-1 rounded">THUNDER_API_KEY</code>) ใน Vercel → Settings →{' '}
-                <strong>Environment Variables</strong>
+                {gatewayCheckState === 'no_backend' ? (
+                  <span className="text-rose-800 font-bold">
+                    เว็บยังไม่มีฟังก์ชัน <code className="font-mono bg-white px-1 rounded">api/index.ts</code>,{' '}
+                    <code className="font-mono bg-white px-1 rounded">api/_apiRoutes.ts</code> หรือ{' '}
+                    <code className="font-mono bg-white px-1 rounded">vercel.json</code> บน GitHub
+                  </span>
+                ) : gatewayCheckState === 'ok' && !gatewayEnvStatus?.slipVerifyConfigured && !gatewayEnvStatus?.slipOkPartialMissing ? (
+                  <span className="text-amber-900 font-semibold">
+                    API พร้อมแล้ว แต่ยังไม่พบ <code className="font-mono bg-white px-1 rounded">SLIPOK_API_KEY</code> +{' '}
+                    <code className="font-mono bg-white px-1 rounded">SLIPOK_API_URL</code> ใน Production (กรุณา Save ให้ถูกช่องแล้วกด{' '}
+                    <strong>Redeploy</strong>)
+                  </span>
+                ) : (
+                  <>
+                    ตั้งค่า <code className="font-mono bg-white px-1 rounded">SLIPOK_API_KEY</code> +{' '}
+                    <code className="font-mono bg-white px-1 rounded">SLIPOK_API_URL</code> (หรือ{' '}
+                    <code className="font-mono bg-white px-1 rounded">THUNDER_API_KEY</code>) ใน Vercel → Settings →{' '}
+                    <strong>Environment Variables</strong>
+                  </>
+                )}
               </p>
-              <p className="text-[10px] text-stone-500 mt-1 font-mono break-all">
-                URL สาขา: https://api.slipok.com/api/line/apikey/รหัสสาขา
-              </p>
+              <div className="mt-1.5 flex items-center justify-between gap-2">
+                <span className="text-[10px] text-stone-500 font-mono truncate">
+                  https://api.slipok.com/api/line/apikey/รหัสสาขา
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void fetchGatewayConfigStatus(true)}
+                  className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white hover:bg-stone-100 border border-stone-300 text-[10px] font-bold text-stone-700 cursor-pointer"
+                >
+                  <RefreshCw className="w-2.5 h-2.5" />
+                  <span>เช็กใหม่</span>
+                </button>
+              </div>
             </div>
           </div>
 
