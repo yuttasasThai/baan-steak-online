@@ -8,8 +8,8 @@ export interface RevisionRecord {
 }
 
 export const CURRENT_REVISION: RevisionRecord = {
-  version: '2.30.3',
-  revisionCode: 'rev-2.30.3',
+  version: '2.30.4',
+  revisionCode: 'rev-2.30.4',
   buildTimestamp: new Date().toISOString(),
   formattedDateTh: new Intl.DateTimeFormat('th-TH', {
     dateStyle: 'medium',
@@ -17,12 +17,12 @@ export const CURRENT_REVISION: RevisionRecord = {
     timeZone: 'Asia/Bangkok',
   }).format(new Date()),
   description:
-    'เวอร์ชัน 2.30.3: เพิ่ม Vercel Serverless API (/api/index.ts) และแก้ไข vercel.json ให้ตรวจสลิป SlipOK/Omise API ทำงานบน Vercel ได้จริง + รองรับใส่รหัสสาขา SlipOK (rev-2.30.3)',
+    'เวอร์ชัน 2.30.4: ย้าย API ไว้ใน api/_apiRoutes.ts แก้ Vercel Node ESM & แก้ vercel.json ให้ตรวจสลิป SlipOK ทำงานชัวร์ 100% + เพิ่มตัวเช็กสถานะคีย์และปุ่มรีเฟรช (rev-2.30.4)',
   features: [
-    '⚡ เพิ่ม Vercel Serverless API (/api/index.ts + src/server/apiRoutes.ts) และแยก /api/* ออกจากหน้า SPA ใน vercel.json ให้ตรวจสลิป SlipOK/Omise ทำงานบน baan-steak-online.vercel.app ได้จริง',
-    '🧾 รองรับตั้งค่า SLIPOK_API_URL ทั้งแบบเต็ม (https://api.slipok.com/api/line/apikey/รหัสสาขา) และแบบใส่เฉพาะตัวเลขรหัสสาขา พร้อมแจ้งเตือนสถานะเมื่อคีย์ไม่ครบ',
-    '🔐 เข้าสู่ระบบ Admin รับโทเค็น HMAC จากเซิร์ฟเวอร์อัตโนมัติ (ทดสอบจำลอง Gateway ได้ทั้งบน Vercel และ Node)',
-    '🏷️ รันเลข Revision (rev-2.30.3) และหมายเลขรอบดาวน์โหลดในชื่อไฟล์ ZIP อัตโนมัติ',
+    '⚡ ย้ายไฟล์ Route ทั้งหมดเข้า api/_apiRoutes.ts และปรับ vercel.json ให้ Vercel Serverless ทำงานครบทุกเส้นทางโดยไม่มีปัญหาไฟล์ข้ามโฟลเดอร์',
+    '🔍 หน้าตั้งค่าร้านเพิ่มปุ่ม "เช็กใหม่" และบอกสาเหตุชัดเจนทันทีว่าขาดไฟล์ api/ บน GitHub หรือยังไม่พบคีย์บน Vercel Production',
+    '🧾 รองรับตั้งค่า SLIPOK_API_URL ทั้งแบบเต็มและแบบเลขรหัสสาขา พร้อมแจ้งรหัสข้อผิดพลาดจาก SlipOK ตรงไปตรงมา',
+    '🏷️ รันเลข Revision (rev-2.30.4) และหมายเลขรอบดาวน์โหลดในชื่อไฟล์ ZIP อัตโนมัติ',
   ],
 };
 
