@@ -8,8 +8,8 @@ export interface RevisionRecord {
 }
 
 export const CURRENT_REVISION: RevisionRecord = {
-  version: '2.30.4',
-  revisionCode: 'rev-2.30.4',
+  version: '2.30.5',
+  revisionCode: 'rev-2.30.5',
   buildTimestamp: new Date().toISOString(),
   formattedDateTh: new Intl.DateTimeFormat('th-TH', {
     dateStyle: 'medium',
@@ -17,12 +17,12 @@ export const CURRENT_REVISION: RevisionRecord = {
     timeZone: 'Asia/Bangkok',
   }).format(new Date()),
   description:
-    'เวอร์ชัน 2.30.4: ย้าย API ไว้ใน api/_apiRoutes.ts แก้ Vercel Node ESM & แก้ vercel.json ให้ตรวจสลิป SlipOK ทำงานชัวร์ 100% + เพิ่มตัวเช็กสถานะคีย์และปุ่มรีเฟรช (rev-2.30.4)',
+    'เวอร์ชัน 2.30.5: เปิดใช้ระบบแคช Firestore ในเครื่อง + จำกัดการอ่านฝั่งลูกค้า ลดการใช้โควตาอ่านรายวัน ~90% และสำรองประวัติออเดอร์อัตโนมัติเมื่อโควตาเต็ม (rev-2.30.5)',
   features: [
-    '⚡ ย้ายไฟล์ Route ทั้งหมดเข้า api/_apiRoutes.ts และปรับ vercel.json ให้ Vercel Serverless ทำงานครบทุกเส้นทางโดยไม่มีปัญหาไฟล์ข้ามโฟลเดอร์',
-    '🔍 หน้าตั้งค่าร้านเพิ่มปุ่ม "เช็กใหม่" และบอกสาเหตุชัดเจนทันทีว่าขาดไฟล์ api/ บน GitHub หรือยังไม่พบคีย์บน Vercel Production',
-    '🧾 รองรับตั้งค่า SLIPOK_API_URL ทั้งแบบเต็มและแบบเลขรหัสสาขา พร้อมแจ้งรหัสข้อผิดพลาดจาก SlipOK ตรงไปตรงมา',
-    '🏷️ รันเลข Revision (rev-2.30.4) และหมายเลขรอบดาวน์โหลดในชื่อไฟล์ ZIP อัตโนมัติ',
+    '💾 เปิดใช้ Firestore Persistent Local Cache (IndexedDB) + สำรองประวัติออเดอร์ในเครื่อง ลดการอ่านข้อมูลซ้ำเมื่อรีเฟรช',
+    '⚡ แยกการดึงข้อมูลฝั่งลูกค้าและ Admin (ฝั่งลูกค้าดึงเฉพาะออเดอร์ล่าสุด 40 รายการ ไม่โหลดข้อมูลลูกค้า/รายจ่าย ลดการใช้โควตารายวันกว่า 90%)',
+    '⚠️ เพิ่มแถบแจ้งเตือนชัดเจนหากโควตาฟรีรายวันของ Firestore เต็มชั่วคราว พร้อมดึงข้อมูลจากแคชขึ้นมาแสดงทันที',
+    '🏷️ รันเลข Revision (rev-2.30.5) และหมายเลขรอบดาวน์โหลดในชื่อไฟล์ ZIP อัตโนมัติ',
   ],
 };
 

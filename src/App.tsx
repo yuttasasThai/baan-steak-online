@@ -53,10 +53,12 @@ import {
   markTransferKeyAnnounced,
 } from './utils/audioAlert';
 import { isOrderItemCancelled } from './utils/orderPrepUtils';
+import { isFirestoreQuotaError } from './firebase';
 import {
   cancelOrder,
   DEFAULT_SHOP_SETTINGS,
   ensureSpaghettiCategoryOnce,
+  getCachedOrdersBackup,
   reconcileTablesWithOrders,
   SHOP_INFO,
   subscribeCategories,
@@ -131,7 +133,24 @@ export function App() {
   const [isLoading, setIsLoading] = useState(true);
   const [ordersLoaded, setOrdersLoaded] = useState(false);
   const [tablesLoaded, setTablesLoaded] = useState(false);
+  const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState(false);
+  const [usingCachedOrdersFallback, setUsingCachedOrdersFallback] = useState(false);
   const lastReconcileSignatureRef = useRef<string>('');
+
+  const handleQuotaErrorIfNeeded = (error: unknown) => {
+    if (!isFirestoreQuotaError(error)) return;
+    setFirestoreQuotaExceeded(true);
+    setOrders((prev) => {
+      if (prev.length > 0) return prev;
+      const cached = getCachedOrdersBackup();
+      if (cached.length > 0) {
+        setUsingCachedOrdersFallback(true);
+        setOrdersLoaded(true);
+        return cached;
+      }
+      return prev;
+    });
+  };
 
   // Toast notification system
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -144,24 +163,26 @@ export function App() {
     }, 3800);
   };
 
-  // Real-time Firestore Subscriptions & Auto-initialization
+  // 1. Shared Public Firestore Subscriptions (kept alive once without tearing down across tab switches)
   useEffect(() => {
     let isMounted = true;
 
-    // 1. Subscribe to menus (read-only listener — never auto-seed on startup)
     const unsubMenus = subscribeMenus(
       (items) => {
         if (!isMounted) return;
         setMenus(items);
         setIsLoading(false);
+        setFirestoreQuotaExceeded(false);
       },
       (error) => {
         console.error('Menus error:', error);
-        setIsLoading(false);
+        if (isMounted) {
+          handleQuotaErrorIfNeeded(error);
+          setIsLoading(false);
+        }
       }
     );
 
-    // 3. Subscribe to categories
     const unsubCategories = subscribeCategories(
       (items) => {
         if (!isMounted) return;
@@ -169,74 +190,91 @@ export function App() {
       },
       (error) => {
         console.error('Categories error:', error);
+        if (isMounted) handleQuotaErrorIfNeeded(error);
       }
     );
 
-    // 3.5 One-time migration for 'สปาเก็ตตี้' category & spaghetti-named menus
     void ensureSpaghettiCategoryOnce();
 
-    // 4. Subscribe to orders
-    const unsubOrders = subscribeOrders(
-      (items) => {
-        if (!isMounted) return;
-        setOrders(items);
-        setOrdersLoaded(true);
-      },
-      (error) => {
-        console.error('Orders error:', error);
-      }
-    );
-
-    // 5. Subscribe to customers
-    const unsubCustomers = subscribeCustomers(
-      (items) => {
-        if (!isMounted) return;
-        setCustomers(items);
-      },
-      (error) => {
-        console.error('Customers error:', error);
-      }
-    );
-
-    // 6. Subscribe to Shop Settings
     const unsubSettings = subscribeShopSettings((s) => {
       if (!isMounted) return;
       setSettings(s);
     });
 
-    // 7. Subscribe to Restaurant Tables (โต๊ะอาหาร ทานที่ร้าน)
     const unsubTables = subscribeTables((tblList) => {
       if (!isMounted) return;
       setTables(tblList);
       setTablesLoaded(true);
     });
 
-    // 8. Subscribe to Daily Expenses (ตารางรายจ่ายประจำวัน)
-    const unsubExpenses = subscribeDailyExpenses(
-      (records) => {
-        if (!isMounted) return;
-        setDailyExpenses(records);
-      },
-      (err) => {
-        console.warn('Daily expenses error:', err);
-      }
-    );
-
     return () => {
       isMounted = false;
       unsubMenus();
       unsubCategories();
-      unsubOrders();
-      unsubCustomers();
       unsubSettings();
       unsubTables();
-      unsubExpenses();
     };
   }, []);
 
-  // Reconcile stale occupied tables once both orders and tables have loaded
+  // 2. Orders & Admin-only Subscriptions (limits customer reads to recent 40 orders; full history + customers/expenses only when Admin logged in)
   useEffect(() => {
-    if (!ordersLoaded || !tablesLoaded || tables.length === 0) return;
+    let isMounted = true;
+
+    const unsubOrders = subscribeOrders(
+      (items) => {
+        if (!isMounted) return;
+        setOrders(items);
+        setOrdersLoaded(true);
+        setUsingCachedOrdersFallback(false);
+        setFirestoreQuotaExceeded(false);
+      },
+      (error) => {
+        console.error('Orders error:', error);
+        if (isMounted) handleQuotaErrorIfNeeded(error);
+      },
+      isAdminLoggedIn
+        ? { cacheToLocalStorage: true }
+        : { limitCount: 40, cacheToLocalStorage: false }
+    );
+
+    let unsubCustomers: (() => void) | null = null;
+    let unsubExpenses: (() => void) | null = null;
+
+    if (isAdminLoggedIn) {
+      unsubCustomers = subscribeCustomers(
+        (items) => {
+          if (!isMounted) return;
+          setCustomers(items);
+        },
+        (error) => {
+          console.error('Customers error:', error);
+          if (isMounted) handleQuotaErrorIfNeeded(error);
+        }
+      );
+
+      unsubExpenses = subscribeDailyExpenses(
+        (records) => {
+          if (!isMounted) return;
+          setDailyExpenses(records);
+        },
+        (err) => {
+          console.warn('Daily expenses error:', err);
+          if (isMounted) handleQuotaErrorIfNeeded(err);
+        }
+      );
+    }
+
+    return () => {
+      isMounted = false;
+      unsubOrders();
+      if (unsubCustomers) unsubCustomers();
+      if (unsubExpenses) unsubExpenses();
+    };
+  }, [isAdminLoggedIn]);
+
+  // Reconcile stale occupied tables once both orders and tables have loaded (Admin session only)
+  useEffect(() => {
+    if (!isAdminLoggedIn || !ordersLoaded || !tablesLoaded || tables.length === 0) return;
     const occupiedSummary = tables
       .filter((t) => t.isOccupied && t.occupiedSource !== 'manual')
       .map((t) => t.id)
@@ -250,7 +288,7 @@ export function App() {
     reconcileTablesWithOrders(tables, orders).catch((err) => {
       console.warn('Auto table reconcile warning:', err);
     });
-  }, [ordersLoaded, tablesLoaded, tables, orders]);
+  }, [isAdminLoggedIn, ordersLoaded, tablesLoaded, tables, orders]);
 
   // 8. Pending Incoming Orders (status === 'รับออเดอร์', not cancelled, not archived)
   const pendingIncomingOrders = useMemo(() => {
@@ -951,6 +989,27 @@ export function App() {
 
       {/* Main Content Area */}
       <main className="flex-1 w-full max-w-4xl mx-auto px-2.5 sm:px-4 py-3 sm:py-4 min-w-0">
+        {firestoreQuotaExceeded && (
+          <div className="mb-4 p-4 rounded-2xl bg-amber-50 border-2 border-amber-400 text-amber-950 shadow-sm space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-black text-xs sm:text-sm text-amber-900">
+                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>⚠️ โควตาการอ่านข้อมูลฟรีรายวันของ Firestore เต็มชั่วคราว (ข้อมูลยังไม่หายครับ!)</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-3 py-1 rounded-xl bg-amber-900 hover:bg-amber-950 text-white text-xs font-bold cursor-pointer shrink-0"
+              >
+                ลองโหลดใหม่อีกครั้ง
+              </button>
+            </div>
+            <p className="text-xs text-amber-900 leading-relaxed">
+              ประวัติออเดอร์และเมนูทั้งหมดของคุณ<strong>ยังอยู่ครบ 100% ในฐานข้อมูล ไม่ได้ถูกลบ</strong> แต่โควตาการอ่านฟรีรายวันเต็มชั่วคราว (จะรีเซ็ตใหม่อัตโนมัติในวันถัดไป){' '}
+              {usingCachedOrdersFallback && '• กำลังแสดงข้อมูลออเดอร์ล่าสุดจากแคชในเครื่องชั่วคราว'}
+            </p>
+          </div>
+        )}
         {currentView === 'customer' ? (
           <CustomerWebsite
             menus={menus}
