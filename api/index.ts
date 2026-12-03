@@ -1,5 +1,5 @@
 import express from 'express';
-import { registerSharedApiRoutes } from '../src/server/apiRoutes';
+import { registerSharedApiRoutes } from './_apiRoutes.js';
 
 const app = express();
 app.use(express.json({ limit: '50mb' }));
