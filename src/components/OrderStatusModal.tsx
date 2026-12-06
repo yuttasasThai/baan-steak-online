@@ -5,8 +5,10 @@ import {
   CheckCircle2,
   Clock,
   Loader2,
+  Pencil,
   Plus,
   Timer,
+  Trash2,
   Utensils,
   Wallet,
   X,
@@ -20,6 +22,7 @@ import {
   getOrderCompletionSummary,
   markAllOrderItemsStatus,
   normalizeOrderStatus,
+  removeOrderLineItem,
   updateOrderItemStatus,
   updateOrderStatus,
 } from '../services/menuService';
@@ -34,6 +37,7 @@ import {
   CircularStatusStepper,
   ITEM_STATUS_CIRCLES,
 } from './CircularStatusStepper';
+import { OrderItemEditorModal } from './OrderItemEditorModal';
 import { formatOrderTime, renderDeliveryTypeBadge } from './AdminOrdersManager';
 
 interface OrderStatusModalProps {
@@ -69,9 +73,20 @@ export const OrderStatusModal: React.FC<OrderStatusModalProps> = ({
   const [markMenuUnavailable, setMarkMenuUnavailable] = useState(true);
   const [isCancellingItem, setIsCancellingItem] = useState(false);
 
+  // Per-item add / edit / swap / delete state
+  const [editorState, setEditorState] = useState<{
+    open: boolean;
+    initialIndex: number | null;
+    initialMode: 'list' | 'add';
+  }>({ open: false, initialIndex: null, initialMode: 'list' });
+  const [deletingItemIdx, setDeletingItemIdx] = useState<number | null>(null);
+  const [isDeletingItem, setIsDeletingItem] = useState(false);
+
   useEffect(() => {
     if (!isOpen) {
       setCancellingItemIdx(null);
+      setDeletingItemIdx(null);
+      setEditorState({ open: false, initialIndex: null, initialMode: 'list' });
       return;
     }
     setNowMs(Date.now());
@@ -222,6 +237,32 @@ export const OrderStatusModal: React.FC<OrderStatusModalProps> = ({
     }
   };
 
+  const handleConfirmDeleteItem = async (idx: number) => {
+    if (isTerminal || isDeletingItem) return;
+    try {
+      setIsDeletingItem(true);
+      const res = await removeOrderLineItem({ order, itemIndex: idx });
+      setDeletingItemIdx(null);
+      if (res.isWholeOrderCancelled) {
+        onNotify(
+          `🗑️ ลบ "${res.removedItemName}" (รายการสุดท้าย) — ยกเลิกออเดอร์ #${order.orderNumber} และคืนโต๊ะให้อัตโนมัติ`,
+          'info'
+        );
+        onClose();
+      } else {
+        onNotify(
+          `🗑️ ลบเมนู "${res.removedItemName}" ออกจากบิลแล้ว (ยอดรวมใหม่ ฿${res.newTotal.toLocaleString()})`,
+          'success'
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'ไม่สามารถลบรายการอาหารได้';
+      onNotify(msg, 'error');
+    } finally {
+      setIsDeletingItem(false);
+    }
+  };
+
   const handleMarkAllCompleted = async () => {
     if (isTerminal) return;
     try {
@@ -300,21 +341,38 @@ export const OrderStatusModal: React.FC<OrderStatusModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto overflow-x-hidden p-3.5 sm:p-5 space-y-4 bg-stone-50/70 min-w-0">
-          {/* Dining Type Pill + Append CTA */}
+          {/* Dining Type Pill + Add / Edit Menu Actions */}
           <div className="flex items-center justify-between gap-2 flex-wrap">
             {renderDeliveryTypeBadge(order.deliveryType, order.tableNumber)}
-            {onOpenAppendItem && !isTerminal && (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenAppendItem(order);
-                }}
-                className="px-3 py-1.5 bg-stone-900 hover:bg-black text-amber-300 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-2xs"
-              >
-                <Plus className="w-3.5 h-3.5 text-amber-400 stroke-[3]" />
-                <span>สั่งอาหารเพิ่ม</span>
-              </button>
+            {!isTerminal && (
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditorState({ open: true, initialIndex: null, initialMode: 'list' })
+                  }
+                  className="px-3 py-1.5 bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-300 rounded-full text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                  title="เพิ่ม เปลี่ยนเมนู หรือลบรายการเมนูในบิล"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-sky-700" />
+                  <span>แก้/เปลี่ยนเมนู</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onOpenAppendItem) {
+                      onClose();
+                      onOpenAppendItem(order);
+                    } else {
+                      setEditorState({ open: true, initialIndex: null, initialMode: 'add' });
+                    }
+                  }}
+                  className="px-3 py-1.5 bg-stone-900 hover:bg-black text-amber-300 rounded-full text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                >
+                  <Plus className="w-3.5 h-3.5 text-amber-400 stroke-[3]" />
+                  <span>สั่งอาหารเพิ่ม</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -527,23 +585,51 @@ export const OrderStatusModal: React.FC<OrderStatusModalProps> = ({
                               </span>
                             ) : (
                               !isTerminal && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (isCancellingThis) {
-                                      setCancellingItemIdx(null);
-                                    } else {
-                                      setCancellingItemIdx(idx);
-                                      setCancelReason(STOCKOUT_CANCEL_REASONS[0]);
-                                      setMarkMenuUnavailable(true);
+                                <div className="inline-flex items-center gap-1 flex-wrap">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setEditorState({
+                                        open: true,
+                                        initialIndex: idx,
+                                        initialMode: 'list',
+                                      })
                                     }
-                                  }}
-                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-bold cursor-pointer transition"
-                                  title="ยกเลิกรายการนี้กรณีของหมดกระทันหัน"
-                                >
-                                  <Ban className="w-2.5 h-2.5" />
-                                  <span>ของหมด/ยกเลิก</span>
-                                </button>
+                                    className="w-7 h-7 rounded-full bg-gradient-to-b from-sky-300 via-sky-500 to-blue-700 text-white shadow-[inset_0_1px_1px_rgba(255,255,255,0.7),0_2px_0_#1d4ed8] active:translate-y-[1px] flex items-center justify-center cursor-pointer transition"
+                                    title="เปลี่ยนเมนู / แก้จำนวน / แก้ราคา"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCancellingItemIdx(null);
+                                      setDeletingItemIdx(deletingItemIdx === idx ? null : idx);
+                                    }}
+                                    className="w-7 h-7 rounded-full bg-gradient-to-b from-red-400 via-rose-600 to-rose-800 text-white shadow-[inset_0_1px_1px_rgba(255,255,255,0.6),0_2px_0_#881337] active:translate-y-[1px] flex items-center justify-center cursor-pointer transition"
+                                    title="ลบรายการนี้ออกจากบิล"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setDeletingItemIdx(null);
+                                      if (isCancellingThis) {
+                                        setCancellingItemIdx(null);
+                                      } else {
+                                        setCancellingItemIdx(idx);
+                                        setCancelReason(STOCKOUT_CANCEL_REASONS[0]);
+                                        setMarkMenuUnavailable(true);
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-bold cursor-pointer transition"
+                                    title="ยกเลิกรายการนี้กรณีของหมดกระทันหัน"
+                                  >
+                                    <Ban className="w-2.5 h-2.5" />
+                                    <span>ของหมด</span>
+                                  </button>
+                                </div>
                               )
                             )}
                           </div>
@@ -646,6 +732,39 @@ export const OrderStatusModal: React.FC<OrderStatusModalProps> = ({
                       )}
                     </div>
 
+                    {/* Inline Delete Item Confirmation Box */}
+                    {deletingItemIdx === idx && !isItemCancelled && (
+                      <div className="p-3 bg-rose-50 border border-rose-300 rounded-2xl flex flex-wrap items-center justify-between gap-2 text-xs text-rose-950 animate-fadeIn">
+                        <div className="font-bold">
+                          ยืนยันลบเมนู <strong>"{item.name} ×{item.quantity}"</strong> ออกจากออเดอร์?
+                          {summary.totalLines <= 1 && (
+                            <span className="block text-[11px] text-rose-700 mt-0.5">
+                              ⚠️ รายการสุดท้าย — หากลบจะยกเลิกออเดอร์และคืนโต๊ะให้อัตโนมัติ
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setDeletingItemIdx(null)}
+                            disabled={isDeletingItem}
+                            className="px-3 py-1.5 bg-white border border-stone-300 text-stone-700 rounded-xl text-xs font-bold cursor-pointer"
+                          >
+                            ยกเลิก
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleConfirmDeleteItem(idx)}
+                            disabled={isDeletingItem}
+                            className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black flex items-center gap-1 cursor-pointer shadow-xs disabled:bg-stone-300"
+                          >
+                            {isDeletingItem && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                            <span>ยืนยันลบ</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Inline Stock-Out Cancellation Box */}
                     {isCancellingThis && !isItemCancelled && (
                       <div className="p-3 bg-rose-50 border border-rose-300 rounded-2xl space-y-2 text-xs text-rose-950 animate-fadeIn">
@@ -741,6 +860,20 @@ export const OrderStatusModal: React.FC<OrderStatusModalProps> = ({
           )}
         </div>
       </div>
+
+      {/* Inline Per-Item Add / Edit / Swap / Delete Modal */}
+      <OrderItemEditorModal
+        isOpen={editorState.open}
+        onClose={() =>
+          setEditorState({ open: false, initialIndex: null, initialMode: 'list' })
+        }
+        order={order}
+        menus={menus}
+        initialItemIndex={editorState.initialIndex}
+        initialMode={editorState.initialMode}
+        defaultPrepTimeMinutes={defaultPrepTimeMinutes}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

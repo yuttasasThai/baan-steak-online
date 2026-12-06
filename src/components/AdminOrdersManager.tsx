@@ -10,16 +10,20 @@ import {
   ChevronRight,
   Clock,
   ExternalLink,
+  Eye,
+  Flame,
   Gift,
   ListChecks,
   Loader2,
   MapPin,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Phone,
   Plus,
   Printer,
   QrCode,
+  RefreshCw,
   ShoppingBag,
   Smartphone,
   Store,
@@ -30,6 +34,7 @@ import {
   VolumeX,
   Wallet,
   X,
+  Zap,
 } from 'lucide-react';
 import { DiningType, MenuItem, Order, OrderStatus, RestaurantTable, ShopSettings } from '../types';
 import {
@@ -43,6 +48,7 @@ import {
   isOrderHoldingTable,
   NEXT_ORDER_STATUS_MAP,
   normalizeOrderStatus,
+  removeOrderLineItem,
   updateOrderStatus,
   updateTableStatus,
 } from '../services/menuService';
@@ -61,6 +67,8 @@ import { OrderStatusModal } from './OrderStatusModal';
 import { CheckBillModal } from './CheckBillModal';
 import { TableDetailModal } from './TableDetailModal';
 import { PromptPayPaymentModal } from './PromptPayPaymentModal';
+import { Circular3DButton, Circle3DTone } from './Circular3DButton';
+import { OrderItemEditorModal } from './OrderItemEditorModal';
 
 interface AdminOrdersManagerProps {
   orders: Order[];
@@ -316,6 +324,15 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
   const [detailActionPopup, setDetailActionPopup] = useState<'advance-status' | 'confirm-transfer' | null>(null);
   const [transferPopupAmount, setTransferPopupAmount] = useState<string>('');
   const [isTransferFeedExpanded, setIsTransferFeedExpanded] = useState(false);
+
+  // Per-item Add / Edit / Swap / Delete modal state & inline delete confirm inside Detail modal
+  const [itemEditorTarget, setItemEditorTarget] = useState<{
+    orderId: string;
+    initialItemIndex: number | null;
+    initialMode: 'list' | 'add';
+  } | null>(null);
+  const [detailDeletingItemIdx, setDetailDeletingItemIdx] = useState<number | null>(null);
+  const [isDetailDeletingItem, setIsDetailDeletingItem] = useState(false);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 15000);
@@ -664,6 +681,14 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
     [normalizedOrders, qrModalOrderId]
   );
 
+  const liveItemEditorOrder = useMemo(
+    () =>
+      itemEditorTarget
+        ? normalizedOrders.find((o) => o.id === itemEditorTarget.orderId) || null
+        : null,
+    [normalizedOrders, itemEditorTarget]
+  );
+
   const liveSelectedTable = useMemo(
     () => (selectedTableId ? tables.find((t) => t.id === selectedTableId) || null : null),
     [tables, selectedTableId]
@@ -800,208 +825,79 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
 
   return (
     <div className="space-y-4 text-stone-900 w-full max-w-full min-w-0">
-      {/* 1. Header & Active Orders Count (Mobile-safe wrapping) */}
-      <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-stone-200 shadow-xs flex flex-col gap-3 w-full max-w-full min-w-0 overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+      {/* 1. Header & Organized 3D Circular Order Controls */}
+      <div className="bg-white rounded-3xl p-3.5 sm:p-5 border border-stone-200 shadow-xs flex flex-col gap-4 w-full max-w-full min-w-0 overflow-hidden">
+        {/* Top Row: Title + Circular Command Dock */}
+        <div className="flex flex-wrap items-center justify-between gap-3 min-w-0">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-base sm:text-xl font-black text-stone-900 flex items-center gap-1.5">
                 <ShoppingBag className="w-5 h-5 text-red-600 shrink-0" />
                 <span>รายการออเดอร์</span>
               </h2>
-              <span className="px-2.5 py-0.5 bg-red-100 text-red-700 text-xs font-black rounded-full shrink-0">
+              <span className="px-2.5 py-0.5 bg-red-100 text-red-700 text-xs font-black rounded-full shrink-0 tabular-nums">
                 Active: {totalLiveActiveCount}
               </span>
             </div>
             <p className="text-[11px] sm:text-xs text-stone-500 mt-0.5 leading-relaxed">
-              แตะไอคอนวงกลมหรือโต๊ะเพื่ออัปเดตสถานะรายเมนู • กดเช็คบิลเพื่อสรุปยอดล่าสุด
+              จัดการบิลและรายเมนูด้วยปุ่มไอคอนวงกลม 3 มิติ • แตะไอคอนเพื่อเพิ่ม แก้ไข เปลี่ยนเมนู หรือเช็คบิล
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {/* ปุ่ม ➕ คีย์ออเดอร์ใหม่ (POS) */}
-            <button
-              type="button"
+          {/* 3D Circular Quick Command Dock */}
+          <div className="flex flex-wrap items-start gap-2.5 sm:gap-3">
+            <Circular3DButton
+              icon={<Plus className="w-5 h-5 stroke-[3]" />}
+              label="คีย์ออเดอร์"
+              title="แอดมินคีย์ออเดอร์ใหม่ สั่งหน้าร้าน โต๊ะ หรือทางโทรศัพท์ (POS)"
+              tone="red"
+              size="md"
               onClick={() => {
                 setCreateOrderPresetTable(undefined);
                 setIsCreateOrderModalOpen(true);
               }}
-              className="px-3 py-2 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white rounded-xl text-xs font-black transition flex items-center gap-1.5 whitespace-nowrap active:scale-95 shadow-sm cursor-pointer"
-              title="แอดมินคีย์ออเดอร์ใหม่ สั่งหน้าร้าน โต๊ะ หรือทางโทรศัพท์"
-            >
-              <Plus className="w-3.5 h-3.5 stroke-[3]" />
-              <span>คีย์ออเดอร์ (POS)</span>
-            </button>
-
-            {/* ปุ่มลบประวัติ / เคลียร์ออเดอร์ทดลอง (Admin Only) */}
-            <button
-              type="button"
-              onClick={() => setShowClearModal(true)}
-              className="px-2.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-xl text-xs font-bold transition flex items-center gap-1 whitespace-nowrap active:scale-95 shadow-2xs cursor-pointer"
-              title="ลบประวัติออเดอร์ หรือเคลียร์ออเดอร์ทดลองเพื่อเปิดร้านจริง"
-            >
-              <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-              <span>ลบประวัติ</span>
-            </button>
-          </div>
-        </div>
-
-        {/* View Switcher Tabs - Wraps cleanly on all mobile widths */}
-        <div className="flex flex-wrap items-center gap-1.5 w-full min-w-0 pt-2 border-t border-stone-100">
-          <button
-            type="button"
-            onClick={() => setViewTab('active')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-              viewTab === 'active'
-                ? 'bg-red-600 text-white shadow-xs'
-                : 'bg-stone-100 hover:bg-stone-200 text-stone-700'
-            }`}
-          >
-            <span>⚡ รอจัดการ ({activeOrders.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewTab('archived')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-              viewTab === 'archived'
-                ? 'bg-emerald-700 text-white shadow-xs'
-                : 'bg-stone-100 hover:bg-stone-200 text-stone-700'
-            }`}
-            title="ออเดอร์ที่จัดส่งแล้ว รอเช็คบิล"
-          >
-            <Archive className="w-3.5 h-3.5" />
-            <span>ส่งแล้ว ({archivedOrders.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewTab('checkedout')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-              viewTab === 'checkedout'
-                ? 'bg-teal-700 text-white shadow-xs'
-                : 'bg-stone-100 hover:bg-stone-200 text-stone-700'
-            }`}
-            title="ออเดอร์ที่เช็คบิลและคืนสถานะโต๊ะว่างเรียบร้อยแล้ว"
-          >
-            <Wallet className="w-3.5 h-3.5" />
-            <span>เช็คบิลแล้ว ({checkedOutOrders.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewTab('cancelled')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-              viewTab === 'cancelled'
-                ? 'bg-stone-800 text-white shadow-xs'
-                : 'bg-stone-100 hover:bg-stone-200 text-stone-700'
-            }`}
-            title="ออเดอร์ที่ยกเลิก บันทึกประวัติเมนูขายดีโดยไม่สะสมแต้ม"
-          >
-            <Ban className="w-3.5 h-3.5 text-rose-400" />
-            <span>ยกเลิกแล้ว ({cancelledOrders.length})</span>
-          </button>
-        </div>
-
-        {/* Date-Range Filter Bar (ทั้งหมด, วันนี้, เมื่อวาน, 7 วันล่าสุด) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 w-full min-w-0 pt-2 border-t border-stone-100">
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            <span className="inline-flex items-center gap-1 text-[11px] font-black text-stone-600 mr-0.5 whitespace-nowrap">
-              <Calendar className="w-3.5 h-3.5 text-red-600 shrink-0" />
-              <span>ช่วงเวลา:</span>
-            </span>
-            {DATE_RANGE_OPTIONS.map((opt) => {
-              const isSelected = dateRange === opt.id;
-              const rangeCount = currentTabDateCounts[opt.id];
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setDateRange(opt.id)}
-                  className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                    isSelected
-                      ? 'bg-stone-900 text-white shadow-xs'
-                      : 'bg-stone-100 hover:bg-stone-200 text-stone-700'
-                  }`}
-                  title={opt.shortDesc}
-                >
-                  <span>{opt.label}</span>
-                  <span
-                    className={`text-[10px] px-1.5 py-0.2 rounded-full font-black tabular-nums ${
-                      isSelected ? 'bg-white/20 text-white' : 'bg-white text-stone-600'
-                    }`}
-                  >
-                    {rangeCount}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {dateRange !== 'all' && (
-            <button
-              type="button"
-              onClick={() => setDateRange('all')}
-              className="text-[11px] font-bold text-red-600 hover:text-red-700 underline whitespace-nowrap cursor-pointer"
-            >
-              แสดงทั้งหมด
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* 2. เสียงเตือนเวลาออเดอร์เข้า & เงินเข้า + ปุ่มทดสอบเสียง */}
-      <div className="bg-amber-50 border border-amber-200 rounded-2xl p-2.5 px-3 flex flex-col gap-2 text-xs w-full max-w-full min-w-0">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <button
-              type="button"
+            />
+            <Circular3DButton
+              icon={isAudioEnabled ? <Volume2 className="w-4.5 h-4.5" /> : <VolumeX className="w-4.5 h-4.5" />}
+              label={isAudioEnabled ? 'เสียงเปิด' : 'เสียงปิด'}
+              title={isAudioEnabled ? 'คลิกเพื่อปิดเสียงเตือนอัตโนมัติ' : 'คลิกเพื่อเปิดเสียงเตือนอัตโนมัติ'}
+              tone={isAudioEnabled ? 'emerald' : 'pearl'}
+              size="md"
               onClick={toggleAudio}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-black transition active:scale-95 shadow-2xs cursor-pointer ${
-                isAudioEnabled
-                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                  : 'bg-stone-200 text-stone-600 hover:bg-stone-300'
-              }`}
-              title={isAudioEnabled ? 'คลิกเพื่อปิดเสียงเตือน' : 'คลิกเพื่อเปิดเสียงเตือน'}
-            >
-              {isAudioEnabled ? (
-                <>
-                  <Volume2 className="w-3.5 h-3.5" />
-                  <span>เสียงเตือน: เปิดอยู่</span>
-                </>
-              ) : (
-                <>
-                  <VolumeX className="w-3.5 h-3.5" />
-                  <span>เสียงเตือน: ปิดอยู่</span>
-                </>
-              )}
-            </button>
-            <span className="text-stone-600 text-[11px] hidden md:inline">
-              🔔 แจ้งเตือนอัตโนมัติทั้งออเดอร์เข้าและ &quot;เงินเข้าแล้ว&quot;
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
+            />
+            <Circular3DButton
+              icon={<Bell className="w-4.5 h-4.5" />}
+              label="ลองออเดอร์"
+              title="ทดสอบเสียงเตือน 'มีออเดอร์เข้า'"
+              tone="gold"
+              size="md"
               onClick={handleTestSound}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-white hover:bg-stone-100 text-amber-900 border border-amber-300 rounded-xl font-black text-xs active:scale-95 transition shadow-2xs cursor-pointer"
-              title="กดเพื่อทดสอบเสียงเตือน 'มีออเดอร์เข้า' และปลดล็อกเสียงบนเบราว์เซอร์"
-            >
-              <Bell className="w-3.5 h-3.5 text-red-600" />
-              <span>ทดสอบเสียงออเดอร์</span>
-            </button>
-            <button
-              type="button"
+            />
+            <Circular3DButton
+              icon={<Smartphone className="w-4.5 h-4.5" />}
+              label="ลองเงินเข้า"
+              title="ทดสอบเสียงเตือน 'เงินเข้าแล้ว ยอดโอน 350 บาท'"
+              tone="teal"
+              size="md"
               onClick={handleTestTransferSound}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-black text-xs active:scale-95 transition shadow-2xs cursor-pointer"
-              title="กดเพื่อทดสอบเสียง 'เงินเข้าแล้ว ยอดโอน 350 บาท' และปลดล็อกเสียงบนเบราว์เซอร์"
-            >
-              <Smartphone className="w-3.5 h-3.5" />
-              <span>ทดสอบเสียงเงินเข้า</span>
-            </button>
+            />
+            <Circular3DButton
+              icon={<Trash2 className="w-4.5 h-4.5" />}
+              label="ลบประวัติ"
+              title="ลบประวัติออเดอร์ หรือเคลียร์ออเดอร์ทดลอง"
+              tone="rose"
+              size="md"
+              onClick={() => setShowClearModal(true)}
+            />
           </div>
         </div>
+
+        {/* Audio Status Banner (Only when audio disabled or browser autoplay locked) */}
         {!isAudioEnabled ? (
-          <div className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-2.5 py-1.5">
-            🔇 ตอนนี้ปิดเสียงเตือนอยู่ — กดปุ่ม &quot;เสียงเตือน: ปิดอยู่&quot; ด้านบนให้เป็นสีเขียว เพื่อให้เครื่องพูดแจ้งเมื่อมีออเดอร์หรือเงินเข้าครับ
+          <div className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-2xl px-3 py-2 flex items-center justify-between gap-2">
+            <span>
+              🔇 ตอนนี้ปิดเสียงเตือนอยู่ — กดปุ่มวงกลม &quot;เสียงปิด&quot; ด้านบนให้เป็นสีเขียว เพื่อให้เครื่องพูดแจ้งเมื่อมีออเดอร์หรือเงินเข้า
+            </span>
           </div>
         ) : !isAudioUnlocked ? (
           <button
@@ -1011,16 +907,117 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
               audioAlert.playChime('transfer');
               onNotify('🔊 ปลดล็อกเสียงเตือนบนเบราว์เซอร์เรียบร้อย พร้อมแจ้งเตือนเงินเข้าอัตโนมัติ', 'success');
             }}
-            className="w-full text-left text-[11px] font-bold text-amber-950 bg-amber-100/80 hover:bg-amber-200/80 border border-amber-300 rounded-xl px-3 py-2 transition flex items-center justify-between gap-2 cursor-pointer"
+            className="w-full text-left text-[11px] font-bold text-amber-950 bg-amber-100/80 hover:bg-amber-200/80 border border-amber-300 rounded-2xl px-3 py-2 transition flex items-center justify-between gap-2 cursor-pointer"
           >
             <span>
               🔊 แตะตรงนี้ 1 ครั้ง เพื่อปลดล็อกเสียงบน Chrome (จำเป็นสำหรับให้เสียงดังอัตโนมัติเมื่อลูกค้าโอนจากเครื่องอื่น)
             </span>
-            <span className="px-2 py-0.5 rounded-lg bg-amber-900 text-white text-[10px] font-black whitespace-nowrap shrink-0">
+            <span className="px-2.5 py-1 rounded-full bg-amber-900 text-white text-[10px] font-black whitespace-nowrap shrink-0">
               แตะเปิดเสียง
             </span>
           </button>
         ) : null}
+
+        {/* Organized 3D Circular Filter Matrix: View Tabs + Date Range */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-3 border-t border-stone-100">
+          {/* Group 1: View Switcher Circular Buttons */}
+          <div className="bg-stone-50/80 rounded-2xl p-3 border border-stone-200/80 space-y-2.5">
+            <div className="text-[11px] font-black text-stone-600 flex items-center justify-between">
+              <span>หมวดหมู่รายการออเดอร์</span>
+              <span className="text-[10px] font-bold text-stone-400">แตะเพื่อสลับดู</span>
+            </div>
+            <div className="grid grid-cols-4 gap-2 place-items-center">
+              <Circular3DButton
+                icon={<Zap className="w-4.5 h-4.5" />}
+                label="รอจัดการ"
+                title="ออเดอร์ที่กำลังรอรับและกำลังดำเนินการ"
+                tone={viewTab === 'active' ? 'red' : 'pearl'}
+                size="md"
+                badge={activeOrders.length}
+                active={viewTab === 'active'}
+                onClick={() => setViewTab('active')}
+              />
+              <Circular3DButton
+                icon={<Archive className="w-4.5 h-4.5" />}
+                label="ส่งแล้ว"
+                title="ออเดอร์ที่จัดส่งแล้ว รอเช็คบิล"
+                tone={viewTab === 'archived' ? 'emerald' : 'pearl'}
+                size="md"
+                badge={archivedOrders.length}
+                active={viewTab === 'archived'}
+                onClick={() => setViewTab('archived')}
+              />
+              <Circular3DButton
+                icon={<Wallet className="w-4.5 h-4.5" />}
+                label="เช็คบิลแล้ว"
+                title="ออเดอร์ที่เช็คบิลและคืนสถานะโต๊ะว่างเรียบร้อยแล้ว"
+                tone={viewTab === 'checkedout' ? 'teal' : 'pearl'}
+                size="md"
+                badge={checkedOutOrders.length}
+                active={viewTab === 'checkedout'}
+                onClick={() => setViewTab('checkedout')}
+              />
+              <Circular3DButton
+                icon={<Ban className="w-4.5 h-4.5" />}
+                label="ยกเลิกแล้ว"
+                title="ออเดอร์ที่ยกเลิก"
+                tone={viewTab === 'cancelled' ? 'obsidian' : 'pearl'}
+                size="md"
+                badge={cancelledOrders.length}
+                active={viewTab === 'cancelled'}
+                onClick={() => setViewTab('cancelled')}
+              />
+            </div>
+          </div>
+
+          {/* Group 2: Date-Range Filter Circular Buttons */}
+          <div className="bg-stone-50/80 rounded-2xl p-3 border border-stone-200/80 space-y-2.5">
+            <div className="text-[11px] font-black text-stone-600 flex items-center justify-between">
+              <span className="inline-flex items-center gap-1">
+                <Calendar className="w-3.5 h-3.5 text-red-600" />
+                <span>กรองช่วงเวลา</span>
+              </span>
+              {dateRange !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setDateRange('all')}
+                  className="text-[10px] font-black text-red-600 hover:underline cursor-pointer"
+                >
+                  รีเซ็ตทั้งหมด
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-4 gap-2 place-items-center">
+              {DATE_RANGE_OPTIONS.map((opt) => {
+                const isSelected = dateRange === opt.id;
+                const rangeCount = currentTabDateCounts[opt.id];
+                const dateIcon =
+                  opt.id === 'all' ? (
+                    <Calendar className="w-4.5 h-4.5" />
+                  ) : opt.id === 'today' ? (
+                    <Clock className="w-4.5 h-4.5" />
+                  ) : opt.id === 'yesterday' ? (
+                    <RefreshCw className="w-4.5 h-4.5" />
+                  ) : (
+                    <Timer className="w-4.5 h-4.5" />
+                  );
+                return (
+                  <Circular3DButton
+                    key={opt.id}
+                    icon={dateIcon}
+                    label={opt.id === '7days' ? '7 วันล่าสุด' : opt.label}
+                    title={opt.shortDesc}
+                    tone={isSelected ? 'obsidian' : 'pearl'}
+                    size="md"
+                    badge={rangeCount}
+                    active={isSelected}
+                    onClick={() => setDateRange(opt.id)}
+                  />
+                );
+              })}
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* 2.2 KITCHEN SERVICE-SPEED SLA SUMMARY BAR (ความเร็วครัววันนี้) */}
@@ -1253,34 +1250,57 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
         )}
       </div>
 
-      {/* 3. Status Filters (Only for Active Orders) */}
+      {/* 3. Status Filters (Modern 3D Circular Status Buttons for Active Orders) */}
       {viewTab === 'active' && (
-        <div className="flex flex-wrap items-center gap-1.5 w-full min-w-0">
-          {ACTIVE_STATUS_FILTERS.map((st) => {
-            const count = counts[st];
-            const isActive = selectedFilter === st;
+        <div className="bg-white rounded-2xl p-3 sm:p-3.5 border border-stone-200 shadow-xs space-y-2.5 w-full min-w-0">
+          <div className="text-[11px] font-black text-stone-600 flex items-center justify-between">
+            <span>กรองตามสถานะออเดอร์</span>
+            <span className="text-[10px] font-bold text-stone-400">
+              กำลังแสดง: {selectedFilter} ({counts[selectedFilter]})
+            </span>
+          </div>
+          <div className="grid grid-cols-5 gap-2 sm:flex sm:flex-wrap sm:items-start sm:gap-4 place-items-center">
+            {ACTIVE_STATUS_FILTERS.map((st) => {
+              const count = counts[st];
+              const isActive = selectedFilter === st;
+              const statusIcon =
+                st === 'ทั้งหมด' ? (
+                  <ShoppingBag className="w-4.5 h-4.5" />
+                ) : st === 'รับออเดอร์' ? (
+                  <Bell className="w-4.5 h-4.5" />
+                ) : st === 'กำลังทำ' ? (
+                  <Flame className="w-4.5 h-4.5" />
+                ) : st === 'ส่งออเดอร์' ? (
+                  <CheckCircle2 className="w-4.5 h-4.5" />
+                ) : (
+                  <Truck className="w-4.5 h-4.5" />
+                );
+              const activeTone: Circle3DTone =
+                st === 'ทั้งหมด'
+                  ? 'red'
+                  : st === 'รับออเดอร์'
+                  ? 'amber'
+                  : st === 'กำลังทำ'
+                  ? 'sky'
+                  : st === 'ส่งออเดอร์'
+                  ? 'gold'
+                  : 'teal';
 
-            return (
-              <button
-                key={st}
-                onClick={() => setSelectedFilter(st)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition flex items-center gap-1.5 cursor-pointer ${
-                  isActive
-                    ? 'bg-red-600 text-white shadow-xs'
-                    : 'bg-white text-stone-700 border border-stone-200 hover:bg-stone-50'
-                }`}
-              >
-                <span>{st}</span>
-                <span
-                  className={`text-[11px] px-1.5 py-0.2 rounded-full font-black ${
-                    isActive ? 'bg-white/25 text-white' : 'bg-stone-100 text-stone-600'
-                  }`}
-                >
-                  {count}
-                </span>
-              </button>
-            );
-          })}
+              return (
+                <Circular3DButton
+                  key={st}
+                  icon={statusIcon}
+                  label={st}
+                  title={`แสดงออเดอร์สถานะ: ${st} (${count} รายการ)`}
+                  tone={isActive ? activeTone : 'pearl'}
+                  size="md"
+                  badge={count}
+                  active={isActive}
+                  onClick={() => setSelectedFilter(st)}
+                />
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -1326,7 +1346,7 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
                     </th>
                     <th className="py-3 px-3 min-w-[100px] text-right">ยอดรวม</th>
                     <th className="py-3 px-3 min-w-[130px] text-center">สถานะ</th>
-                    <th className="py-3 px-3 min-w-[170px] text-center">ปุ่มจัดการ</th>
+                    <th className="py-3 px-3 min-w-[440px] text-center">ปุ่มจัดการ (ไอคอนวงกลม 3 มิติ)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-stone-100">
@@ -1539,146 +1559,174 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
                           </div>
                         </td>
 
-                        {/* Management Actions */}
+                        {/* Management Actions (Horizontal Modern 3D Circular Icon Row) */}
                         <td className="py-3.5 px-3">
-                          <div className="flex flex-col gap-1.5 min-w-[155px]">
-                            {/* ปุ่มเปิดหน้าต่างอัปเดตสถานะออเดอร์ & รายการอาหาร */}
-                            <button
-                              type="button"
-                              onClick={() => setStatusModalOrderId(order.id)}
-                              className="w-full py-1.5 px-2.5 bg-stone-900 hover:bg-black text-white rounded-lg font-black text-[11px] transition flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
-                              title="เปิดหน้าต่างอัปเดตสถานะออเดอร์และติ๊กสถานะแต่ละรายการอาหาร"
-                            >
-                              <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
-                              <span>อัปเดตสถานะ (รายเมนู)</span>
-                            </button>
-
-                            {/* ปุ่มเปลี่ยนเป็นสถานะถัดไปด่วน */}
+                          <div className="flex items-start justify-center gap-2 whitespace-nowrap min-w-max">
+                            {/* 1. ปุ่มเปลี่ยนเป็นสถานะถัดไปด่วน */}
                             {nextStatus && (
-                              <button
-                                type="button"
+                              <Circular3DButton
+                                icon={
+                                  updatingId === order.id ? (
+                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                  ) : order.status === 'รับออเดอร์' ? (
+                                    <CheckCircle2 className="w-4.5 h-4.5" />
+                                  ) : nextStatus === 'เช็คบิล' ? (
+                                    <Wallet className="w-4.5 h-4.5" />
+                                  ) : (
+                                    <ChevronRight className="w-5 h-5 stroke-[2.75]" />
+                                  )
+                                }
+                                label={
+                                  order.status === 'รับออเดอร์'
+                                    ? 'รับออเดอร์'
+                                    : nextStatus === 'เช็คบิล'
+                                    ? 'เช็คบิล'
+                                    : nextStatus
+                                }
+                                title={
+                                  order.status === 'รับออเดอร์'
+                                    ? 'กดรับออเดอร์'
+                                    : `เปลี่ยนเป็น ${nextStatus}`
+                                }
+                                tone={
+                                  order.status === 'รับออเดอร์'
+                                    ? 'emerald'
+                                    : nextStatus === 'เช็คบิล'
+                                    ? 'teal'
+                                    : 'red'
+                                }
+                                size="md"
+                                disabled={updatingId === order.id}
                                 onClick={() =>
                                   nextStatus === 'เช็คบิล'
                                     ? setCheckBillOrderId(order.id)
                                     : handleNextStatus(order, nextStatus)
                                 }
+                              />
+                            )}
+
+                            {/* 2. อัปเดตสถานะรายเมนู */}
+                            <Circular3DButton
+                              icon={<ListChecks className="w-4.5 h-4.5" />}
+                              label="รายเมนู"
+                              title="เปิดหน้าต่างอัปเดตสถานะออเดอร์และติ๊กสถานะแต่ละรายการอาหาร"
+                              tone="amber"
+                              size="md"
+                              onClick={() => setStatusModalOrderId(order.id)}
+                            />
+
+                            {/* 3. เพิ่ม / แก้ไข / เปลี่ยน / ลบ รายเมนู */}
+                            <Circular3DButton
+                              icon={<Pencil className="w-4.5 h-4.5" />}
+                              label="แก้เมนู"
+                              title="เพิ่ม แก้ไข เปลี่ยนเมนู หรือลบรายการอาหารในออเดอร์นี้"
+                              tone="sky"
+                              size="md"
+                              onClick={() =>
+                                setItemEditorTarget({
+                                  orderId: order.id,
+                                  initialItemIndex: null,
+                                  initialMode: 'list',
+                                })
+                              }
+                            />
+
+                            {/* 4. สั่งอาหารเพิ่ม */}
+                            <Circular3DButton
+                              icon={<Plus className="w-4.5 h-4.5 stroke-[3]" />}
+                              label="สั่งเพิ่ม"
+                              title="เพิ่มเมนูอาหารหรือเครื่องดื่มลงในออเดอร์นี้"
+                              tone="obsidian"
+                              size="md"
+                              onClick={() => setOrderToAppend(order)}
+                            />
+
+                            {/* 5. เช็คบิล (แสดงถ้าสถานะถัดไปไม่ใช่เช็คบิล เพื่อไม่ซ้ำปุ่มแรก) */}
+                            {nextStatus !== 'เช็คบิล' && (
+                              <Circular3DButton
+                                icon={<Wallet className="w-4.5 h-4.5" />}
+                                label="เช็คบิล"
+                                title="เปิดหน้าต่างเช็คบิล สรุปรายการ เพิ่มเมนู และแก้ไขยอดล่าสุด"
+                                tone="teal"
+                                size="md"
                                 disabled={updatingId === order.id}
-                                className={`w-full py-1.5 px-2.5 active:scale-98 disabled:bg-stone-300 text-white text-[11px] font-bold rounded-lg shadow-2xs transition flex items-center justify-center gap-1 cursor-pointer ${
-                                  order.status === 'รับออเดอร์'
-                                    ? 'bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-700 hover:to-green-700 font-extrabold ring-2 ring-emerald-300'
-                                    : 'bg-red-600 hover:bg-red-700'
-                                }`}
-                              >
-                                {updatingId === order.id ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : order.status === 'รับออเดอร์' ? (
-                                  <CheckCircle2 className="w-3.5 h-3.5 text-white" />
-                                ) : (
-                                  <ChevronRight className="w-3 h-3" />
-                                )}
-                                <span className="whitespace-nowrap">
-                                  {order.status === 'รับออเดอร์' ? '✅ กดรับออเดอร์' : `เป็น ${nextStatus}`}
-                                </span>
-                              </button>
+                                onClick={() => setCheckBillOrderId(order.id)}
+                              />
                             )}
 
-                            {/* ปุ่ม เช็คบิล (เปิด Pop up สรุปรายการ & แก้ไขยอดล่าสุด) */}
-                            <button
-                              type="button"
-                              onClick={() => setCheckBillOrderId(order.id)}
-                              disabled={updatingId === order.id}
-                              className="w-full py-1.5 px-2.5 bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 active:scale-98 disabled:bg-stone-300 text-white text-[11px] font-black rounded-lg shadow-2xs transition flex items-center justify-center gap-1 cursor-pointer"
-                              title="เปิดหน้าต่างเช็คบิล สรุปรายการ เพิ่มเมนู และแก้ไขยอดล่าสุด"
-                            >
-                              <Wallet className="w-3.5 h-3.5" />
-                              <span>💰 เช็คบิล (สรุปยอด)</span>
-                            </button>
-
-                            {/* ปุ่มยืนยันยอดโอนเข้าด่วน (เมื่อลูกค้าโอนชำระก่อนเช็คบิล) */}
+                            {/* 6. ยืนยันยอดโอนเข้าด่วน */}
                             {order.paymentStatus !== 'paid' && !order.isCancelled && order.status !== 'ยกเลิก' && (
-                              <button
-                                type="button"
-                                onClick={() => handleConfirmTransferPayment(order)}
-                                disabled={confirmingTransferId === order.id}
-                                className="w-full py-1.5 px-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 active:scale-98 disabled:opacity-60 text-[11px] font-black rounded-lg shadow-2xs transition flex items-center justify-center gap-1 cursor-pointer"
+                              <Circular3DButton
+                                icon={
+                                  confirmingTransferId === order.id ? (
+                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                  ) : (
+                                    <Smartphone className="w-4.5 h-4.5" />
+                                  )
+                                }
+                                label="โอนเข้า"
                                 title="ยืนยันว่าลูกค้าโอนชำระเข้าบัญชีแล้ว และแจ้งเตือนด้วยเสียง"
-                              >
-                                {confirmingTransferId === order.id ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <Smartphone className="w-3.5 h-3.5 text-emerald-700" />
-                                )}
-                                <span>📲 ยืนยันโอนเข้า</span>
-                              </button>
+                                tone="emerald"
+                                size="md"
+                                disabled={confirmingTransferId === order.id}
+                                onClick={() => handleConfirmTransferPayment(order)}
+                              />
                             )}
 
-                            {/* ปุ่ม ยกเลิก ออเดอร์ */}
-                            <button
-                              type="button"
+                            {/* 7. คืนสถานะโต๊ะว่าง (สำหรับทานที่ร้าน) */}
+                            {order.deliveryType === 'มาทานที่ร้าน' && order.tableNumber && (
+                              <Circular3DButton
+                                icon={<RefreshCw className="w-4.5 h-4.5" />}
+                                label={`โต๊ะ ${order.tableNumber} ว่าง`}
+                                title={`คืนสถานะโต๊ะ ${order.tableNumber} เป็น 'โต๊ะว่าง'`}
+                                tone="indigo"
+                                size="md"
+                                onClick={() => handleFreeTable(order.tableNumber!)}
+                              />
+                            )}
+
+                            {/* 8. พิมพ์ใบเสร็จ */}
+                            <Circular3DButton
+                              icon={<Printer className="w-4.5 h-4.5" />}
+                              label="ใบเสร็จ"
+                              title="พิมพ์ใบเสร็จออเดอร์นี้ (Thermal POS & A4)"
+                              tone="gold"
+                              size="md"
+                              onClick={() => setReceiptOrder(order)}
+                            />
+
+                            {/* 9. ดูรายละเอียด */}
+                            <Circular3DButton
+                              icon={<Eye className="w-4.5 h-4.5" />}
+                              label="ดูข้อมูล"
+                              title="ดูรายละเอียดออเดอร์แบบเต็ม"
+                              tone="pearl"
+                              size="md"
+                              onClick={() => setDetailOrder(order)}
+                            />
+
+                            {/* 10. ยกเลิกออเดอร์ */}
+                            <Circular3DButton
+                              icon={<Ban className="w-4.5 h-4.5" />}
+                              label="ยกเลิก"
+                              title="ยกเลิกออเดอร์นี้"
+                              tone="rose"
+                              size="md"
                               onClick={() => {
                                 setOrderToCancel(order);
                                 setCancelReasonInput('ลูกค้ายกเลิก / ร้านพิจารณาไม่รับ');
                               }}
-                              className="w-full py-1 px-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 active:scale-98 rounded-lg font-bold text-[11px] transition flex items-center justify-center gap-1 shadow-2xs cursor-pointer"
-                              title="ยกเลิกออเดอร์นี้ (ลบออกจากรายการออเดอร์ และบันทึกประวัติเมนูขายดี)"
-                            >
-                              <Ban className="w-3 h-3 text-rose-600" />
-                              <span>ยกเลิกออเดอร์</span>
-                            </button>
+                            />
 
-                            {/* ปุ่มคืนสถานะโต๊ะว่าง (สำหรับออเดอร์ทานที่ร้าน) */}
-                            {order.deliveryType === 'มาทานที่ร้าน' && order.tableNumber && (
-                              <button
-                                type="button"
-                                onClick={() => handleFreeTable(order.tableNumber!)}
-                                className="w-full py-1 px-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-[10px] font-bold transition flex items-center justify-center gap-1 cursor-pointer"
-                                title={`คืนสถานะโต๊ะ ${order.tableNumber} เป็น 'โต๊ะว่าง'`}
-                              >
-                                <span>🟢 คืนสถานะโต๊ะ {order.tableNumber} ว่าง</span>
-                              </button>
-                            )}
-
-                            {/* ปุ่มพิมพ์ใบเสร็จ (Print Receipt) */}
-                            <button
-                              type="button"
-                              onClick={() => setReceiptOrder(order)}
-                              className="w-full py-1.5 px-2 bg-gradient-to-r from-amber-50 to-yellow-50 hover:from-amber-100 hover:to-yellow-100 text-amber-950 border border-amber-300 active:scale-98 rounded-lg font-black text-[11px] transition flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
-                              title="พิมพ์ใบเสร็จออเดอร์นี้ (Thermal POS & A4)"
-                            >
-                              <Printer className="w-3.5 h-3.5 text-amber-800" />
-                              <span>พิมพ์ใบเสร็จ</span>
-                            </button>
-
-                            {/* ปุ่มสั่งอาหารเพิ่มในออเดอร์เดิม (Admin append items) */}
-                            <button
-                              type="button"
-                              onClick={() => setOrderToAppend(order)}
-                              className="w-full py-1.5 px-2 bg-gradient-to-r from-stone-800 to-stone-900 hover:bg-black text-amber-300 border border-stone-700 active:scale-98 rounded-lg font-black text-[11px] transition flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
-                              title="เพิ่มเมนูอาหารหรือเครื่องดื่มลงในออเดอร์นี้"
-                            >
-                              <Plus className="w-3.5 h-3.5 text-amber-400 stroke-[3]" />
-                              <span>สั่งอาหารเพิ่ม</span>
-                            </button>
-
-                            {/* Link ดูรายละเอียด และ ลบออเดอร์ */}
-                            <div className="flex items-center justify-between pt-1 border-t border-stone-200/60">
-                              <button
-                                type="button"
-                                onClick={() => setDetailOrder(order)}
-                                className="text-[10px] font-bold text-stone-500 hover:text-red-600 underline transition cursor-pointer"
-                              >
-                                ดูรายละเอียด
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setOrderToDelete(order)}
-                                className="text-[10px] font-bold text-rose-500 hover:text-rose-700 hover:bg-rose-50 p-0.5 rounded flex items-center gap-0.5 transition cursor-pointer"
-                                title="ลบออเดอร์นี้ออกจากระบบ"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                                <span>ลบ</span>
-                              </button>
-                            </div>
+                            {/* 11. ลบออเดอร์ */}
+                            <Circular3DButton
+                              icon={<Trash2 className="w-4.5 h-4.5" />}
+                              label="ลบ"
+                              title="ลบออเดอร์นี้ออกจากระบบ"
+                              tone="crimson"
+                              size="md"
+                              onClick={() => setOrderToDelete(order)}
+                            />
                           </div>
                         </td>
                       </tr>
@@ -1744,7 +1792,7 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
                       </th>
                       <th className="py-3 px-3 min-w-[100px] text-right">ยอดรวม</th>
                       <th className="py-3 px-3 min-w-[100px] text-center">สถานะ</th>
-                      <th className="py-3 px-3 w-28 text-center">รายละเอียด</th>
+                      <th className="py-3 px-3 min-w-[300px] text-center">ปุ่มจัดการ (วงกลม 3 มิติ)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-100">
@@ -1799,66 +1847,79 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
                           </div>
                         </td>
                         <td className="py-3 px-3 text-center">
-                          <div className="flex items-center justify-center gap-1 flex-wrap">
-                            <button
-                              type="button"
-                              onClick={() => setCheckBillOrderId(order.id)}
-                              disabled={updatingId === order.id}
-                              className="px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-[11px] font-black flex items-center gap-1 cursor-pointer transition shadow-2xs"
+                          <div className="flex items-start justify-center gap-2 whitespace-nowrap min-w-max">
+                            <Circular3DButton
+                              icon={<Wallet className="w-4.5 h-4.5" />}
+                              label="เช็คบิล"
                               title="เปิดหน้าต่างเช็คบิล สรุปรายการ เพิ่มเมนู และแก้ไขยอดล่าสุด"
-                            >
-                              <Wallet className="w-3 h-3" />
-                              <span>เช็คบิล</span>
-                            </button>
-                            {order.paymentStatus !== 'paid' && !order.isCancelled && order.status !== 'ยกเลิก' && (
-                              <button
-                                type="button"
-                                onClick={() => handleConfirmTransferPayment(order)}
-                                disabled={confirmingTransferId === order.id}
-                                className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-lg text-[11px] font-black flex items-center gap-1 cursor-pointer transition disabled:opacity-60"
-                                title="ยืนยันว่าลูกค้าโอนชำระเข้าบัญชีแล้ว"
-                              >
-                                {confirmingTransferId === order.id ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <Smartphone className="w-3 h-3 text-emerald-700" />
-                                )}
-                                <span>ยืนยันโอนเข้า</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setOrderToAppend(order)}
-                              className="px-2 py-1 bg-stone-900 hover:bg-black text-amber-300 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition"
+                              tone="teal"
+                              size="md"
+                              disabled={updatingId === order.id}
+                              onClick={() => setCheckBillOrderId(order.id)}
+                            />
+                            <Circular3DButton
+                              icon={<Pencil className="w-4.5 h-4.5" />}
+                              label="แก้เมนู"
+                              title="เพิ่ม แก้ไข เปลี่ยนเมนู หรือลบรายการอาหารในออเดอร์นี้"
+                              tone="sky"
+                              size="md"
+                              onClick={() =>
+                                setItemEditorTarget({
+                                  orderId: order.id,
+                                  initialItemIndex: null,
+                                  initialMode: 'list',
+                                })
+                              }
+                            />
+                            <Circular3DButton
+                              icon={<Plus className="w-4.5 h-4.5 stroke-[3]" />}
+                              label="สั่งเพิ่ม"
                               title="สั่งอาหารเพิ่มในออเดอร์นี้"
-                            >
-                              <Plus className="w-3 h-3 text-amber-400" />
-                              <span>สั่งอาหารเพิ่ม</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setReceiptOrder(order)}
-                              className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition"
+                              tone="obsidian"
+                              size="md"
+                              onClick={() => setOrderToAppend(order)}
+                            />
+                            {order.paymentStatus !== 'paid' && !order.isCancelled && order.status !== 'ยกเลิก' && (
+                              <Circular3DButton
+                                icon={
+                                  confirmingTransferId === order.id ? (
+                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                  ) : (
+                                    <Smartphone className="w-4.5 h-4.5" />
+                                  )
+                                }
+                                label="โอนเข้า"
+                                title="ยืนยันว่าลูกค้าโอนชำระเข้าบัญชีแล้ว"
+                                tone="emerald"
+                                size="md"
+                                disabled={confirmingTransferId === order.id}
+                                onClick={() => handleConfirmTransferPayment(order)}
+                              />
+                            )}
+                            <Circular3DButton
+                              icon={<Printer className="w-4.5 h-4.5" />}
+                              label="ใบเสร็จ"
                               title="พิมพ์ใบเสร็จออเดอร์นี้"
-                            >
-                              <Printer className="w-3 h-3 text-amber-700" />
-                              <span>พิมพ์ใบเสร็จ</span>
-                            </button>
-                            <button
-                              type="button"
+                              tone="gold"
+                              size="md"
+                              onClick={() => setReceiptOrder(order)}
+                            />
+                            <Circular3DButton
+                              icon={<Eye className="w-4.5 h-4.5" />}
+                              label="ดูข้อมูล"
+                              title="ดูรายละเอียดออเดอร์"
+                              tone="pearl"
+                              size="md"
                               onClick={() => setDetailOrder(order)}
-                              className="px-2.5 py-1 bg-stone-100 hover:bg-stone-200 text-stone-700 rounded-lg text-[11px] font-bold cursor-pointer"
-                            >
-                              ดูข้อมูล
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setOrderToDelete(order)}
-                              className="p-1 text-rose-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                            />
+                            <Circular3DButton
+                              icon={<Trash2 className="w-4.5 h-4.5" />}
+                              label="ลบ"
                               title="ลบออเดอร์นี้ออกจากระบบถาวร"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                              tone="crimson"
+                              size="md"
+                              onClick={() => setOrderToDelete(order)}
+                            />
                           </div>
                         </td>
                       </tr>
@@ -1925,7 +1986,7 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
                       </th>
                       <th className="py-3 px-3 min-w-[100px] text-right">ยอดรวม</th>
                       <th className="py-3 px-3 min-w-[110px] text-center">สถานะ</th>
-                      <th className="py-3 px-3 w-28 text-center">รายละเอียด</th>
+                      <th className="py-3 px-3 min-w-[180px] text-center">ปุ่มจัดการ (วงกลม 3 มิติ)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-100">
@@ -1980,31 +2041,31 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
                           </div>
                         </td>
                         <td className="py-3 px-3 text-center">
-                          <div className="flex items-center justify-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => setReceiptOrder(order)}
-                              className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition"
+                          <div className="flex items-start justify-center gap-2 whitespace-nowrap min-w-max">
+                            <Circular3DButton
+                              icon={<Printer className="w-4.5 h-4.5" />}
+                              label="ใบเสร็จ"
                               title="พิมพ์ใบเสร็จออเดอร์นี้"
-                            >
-                              <Printer className="w-3 h-3 text-amber-700" />
-                              <span>พิมพ์ใบเสร็จ</span>
-                            </button>
-                            <button
-                              type="button"
+                              tone="gold"
+                              size="md"
+                              onClick={() => setReceiptOrder(order)}
+                            />
+                            <Circular3DButton
+                              icon={<Eye className="w-4.5 h-4.5" />}
+                              label="ดูข้อมูล"
+                              title="ดูรายละเอียดออเดอร์"
+                              tone="pearl"
+                              size="md"
                               onClick={() => setDetailOrder(order)}
-                              className="px-2.5 py-1 bg-stone-100 hover:bg-stone-200 text-stone-700 rounded-lg text-[11px] font-bold cursor-pointer"
-                            >
-                              ดูข้อมูล
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setOrderToDelete(order)}
-                              className="p-1 text-rose-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                            />
+                            <Circular3DButton
+                              icon={<Trash2 className="w-4.5 h-4.5" />}
+                              label="ลบ"
                               title="ลบออเดอร์นี้ออกจากระบบถาวร"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                              tone="crimson"
+                              size="md"
+                              onClick={() => setOrderToDelete(order)}
+                            />
                           </div>
                         </td>
                       </tr>
@@ -2071,7 +2132,7 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
                       </th>
                       <th className="py-3 px-3 min-w-[100px] text-right">ยอดรวม</th>
                       <th className="py-3 px-3 min-w-[120px]">เหตุผลที่ยกเลิก</th>
-                      <th className="py-3 px-3 w-28 text-center">รายละเอียด</th>
+                      <th className="py-3 px-3 min-w-[180px] text-center">ปุ่มจัดการ (วงกลม 3 มิติ)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-100">
@@ -2121,31 +2182,31 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
                           {order.cancelReason || 'ยกเลิกโดยทางร้าน'}
                         </td>
                         <td className="py-3 px-3 text-center">
-                          <div className="flex items-center justify-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => setReceiptOrder(order)}
-                              className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition"
+                          <div className="flex items-start justify-center gap-2 whitespace-nowrap min-w-max">
+                            <Circular3DButton
+                              icon={<Printer className="w-4.5 h-4.5" />}
+                              label="ใบเสร็จ"
                               title="พิมพ์ใบเสร็จออเดอร์นี้"
-                            >
-                              <Printer className="w-3 h-3 text-amber-700" />
-                              <span>พิมพ์ใบเสร็จ</span>
-                            </button>
-                            <button
-                              type="button"
+                              tone="gold"
+                              size="md"
+                              onClick={() => setReceiptOrder(order)}
+                            />
+                            <Circular3DButton
+                              icon={<Eye className="w-4.5 h-4.5" />}
+                              label="ดูข้อมูล"
+                              title="ดูรายละเอียดออเดอร์"
+                              tone="pearl"
+                              size="md"
                               onClick={() => setDetailOrder(order)}
-                              className="px-2.5 py-1 bg-stone-100 hover:bg-stone-200 text-stone-700 rounded-lg text-[11px] font-bold cursor-pointer"
-                            >
-                              ดูข้อมูล
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setOrderToDelete(order)}
-                              className="p-1 text-rose-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                            />
+                            <Circular3DButton
+                              icon={<Trash2 className="w-4.5 h-4.5" />}
+                              label="ลบ"
                               title="ลบออเดอร์นี้ออกจากระบบถาวร"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                              tone="crimson"
+                              size="md"
+                              onClick={() => setOrderToDelete(order)}
+                            />
                           </div>
                         </td>
                       </tr>
@@ -2316,6 +2377,19 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
               tone: 'amber',
               icon: <ListChecks className="w-5 h-5 drop-shadow-2xs" />,
               onClick: () => setStatusModalOrderId(liveDetailOrder.id),
+            },
+            {
+              key: 'edit-items',
+              label: 'แก้เมนู',
+              title: 'เพิ่ม แก้ไข เปลี่ยนเมนู หรือลบรายการอาหาร',
+              tone: 'teal',
+              icon: <Pencil className="w-5 h-5 drop-shadow-2xs" />,
+              onClick: () =>
+                setItemEditorTarget({
+                  orderId: liveDetailOrder.id,
+                  initialItemIndex: null,
+                  initialMode: 'list',
+                }),
             },
             {
               key: 'append-item',
@@ -2600,48 +2674,182 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
                   </div>
                 )}
 
-                {/* Items Breakdown Table */}
-                <div className="space-y-1.5 pt-1">
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs font-bold text-stone-800">
+                {/* Items Breakdown Table (with Per-Item Add / Edit / Swap / Delete Controls) */}
+                <div className="space-y-2 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-stone-800">
                     <span>ตารางรายการเมนู ({liveDetailOrder.items.length} รายการ):</span>
-                    <span className="text-[11px] font-semibold text-stone-600 flex items-center gap-1">
-                      <span>สถานะ:</span>
-                      <span className="font-black text-stone-900">{liveDetailOrder.status}</span>
-                    </span>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {isActiveDetailOrder && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setItemEditorTarget({
+                                orderId: liveDetailOrder.id,
+                                initialItemIndex: null,
+                                initialMode: 'add',
+                              })
+                            }
+                            className="px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black inline-flex items-center gap-1 cursor-pointer shadow-2xs"
+                          >
+                            <Plus className="w-3 h-3 stroke-[3]" />
+                            <span>เพิ่มเมนู</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setItemEditorTarget({
+                                orderId: liveDetailOrder.id,
+                                initialItemIndex: null,
+                                initialMode: 'list',
+                              })
+                            }
+                            className="px-2.5 py-1 rounded-full bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-black inline-flex items-center gap-1 cursor-pointer shadow-2xs"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>จัดการ/เปลี่ยนเมนู</span>
+                          </button>
+                        </>
+                      )}
+                      <span className="text-[11px] font-semibold text-stone-600 flex items-center gap-1">
+                        <span>สถานะ:</span>
+                        <span className="font-black text-stone-900">{liveDetailOrder.status}</span>
+                      </span>
+                    </div>
                   </div>
-                  <div className="bg-stone-50 rounded-2xl border border-stone-200 overflow-hidden">
-                    <table className="w-full text-left text-xs border-collapse table-fixed">
+                  <div className="bg-stone-50 rounded-2xl border border-stone-200 overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse">
                       <thead>
                         <tr className="bg-stone-100 text-stone-700 font-extrabold text-[11px] border-b border-stone-200">
                           <th className="py-2 px-2.5">รายการเมนู</th>
                           <th className="py-2 px-1 text-center w-10">จน.</th>
                           <th className="py-2 px-1.5 text-right w-14">ราคา</th>
-                          <th className="py-2 px-2.5 text-right w-14">รวม</th>
+                          <th className="py-2 px-2 text-right w-14">รวม</th>
+                          {isActiveDetailOrder && (
+                            <th className="py-2 px-2 text-center w-20">แก้/ลบ</th>
+                          )}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-stone-200/60">
                         {liveDetailOrder.items.map((it, idx) => {
                           const cancelled = isOrderItemCancelled(it);
                           return (
-                            <tr key={idx} className={cancelled ? 'bg-rose-50/40 text-stone-400' : 'hover:bg-white/60'}>
-                              <td className={`py-2 px-2.5 font-bold break-words ${cancelled ? 'line-through text-stone-400' : 'text-stone-900'}`}>
-                                {it.name}
-                                {cancelled && (
-                                  <span className="ml-1 inline-block text-[10px] font-black text-rose-700 bg-rose-100 px-1 py-0.2 rounded">
-                                    ยกเลิก
-                                  </span>
+                            <React.Fragment key={idx}>
+                              <tr className={cancelled ? 'bg-rose-50/40 text-stone-400' : 'hover:bg-white/60'}>
+                                <td className={`py-2 px-2.5 font-bold break-words ${cancelled ? 'line-through text-stone-400' : 'text-stone-900'}`}>
+                                  {it.name}
+                                  {cancelled && (
+                                    <span className="ml-1 inline-block text-[10px] font-black text-rose-700 bg-rose-100 px-1 py-0.2 rounded">
+                                      ยกเลิก
+                                    </span>
+                                  )}
+                                </td>
+                                <td className={`py-2 px-1 text-center font-black tabular-nums ${cancelled ? 'text-rose-400' : 'text-red-600'}`}>
+                                  ×{it.quantity}
+                                </td>
+                                <td className={`py-2 px-1.5 text-right tabular-nums ${cancelled ? 'line-through text-stone-400' : 'text-stone-600'}`}>
+                                  {cancelled ? '0' : `${it.price.toLocaleString()}`}
+                                </td>
+                                <td className={`py-2 px-2 text-right font-bold tabular-nums ${cancelled ? 'line-through text-stone-400' : 'text-stone-900'}`}>
+                                  {cancelled ? '0' : `${(it.price * it.quantity).toLocaleString()}`}
+                                </td>
+                                {isActiveDetailOrder && (
+                                  <td className="py-2 px-2 text-center">
+                                    <div className="inline-flex items-center justify-center gap-1.5">
+                                      {!cancelled && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setItemEditorTarget({
+                                              orderId: liveDetailOrder.id,
+                                              initialItemIndex: idx,
+                                              initialMode: 'list',
+                                            })
+                                          }
+                                          title="เปลี่ยนเมนู / แก้จำนวน"
+                                          className="w-7 h-7 rounded-full bg-gradient-to-b from-sky-300 via-sky-500 to-blue-700 text-white shadow-[inset_0_1px_1px_rgba(255,255,255,0.7),0_2px_0_#1d4ed8] active:translate-y-[1px] flex items-center justify-center cursor-pointer"
+                                        >
+                                          <Pencil className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setDetailDeletingItemIdx(
+                                            detailDeletingItemIdx === idx ? null : idx
+                                          )
+                                        }
+                                        title="ลบรายการนี้"
+                                        className="w-7 h-7 rounded-full bg-gradient-to-b from-red-400 via-rose-600 to-rose-800 text-white shadow-[inset_0_1px_1px_rgba(255,255,255,0.6),0_2px_0_#881337] active:translate-y-[1px] flex items-center justify-center cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </td>
                                 )}
-                              </td>
-                              <td className={`py-2 px-1 text-center font-black tabular-nums ${cancelled ? 'text-rose-400' : 'text-red-600'}`}>
-                                ×{it.quantity}
-                              </td>
-                              <td className={`py-2 px-1.5 text-right tabular-nums ${cancelled ? 'line-through text-stone-400' : 'text-stone-600'}`}>
-                                {cancelled ? '0' : `${it.price.toLocaleString()}`}
-                              </td>
-                              <td className={`py-2 px-2.5 text-right font-bold tabular-nums ${cancelled ? 'line-through text-stone-400' : 'text-stone-900'}`}>
-                                {cancelled ? '0' : `${(it.price * it.quantity).toLocaleString()}`}
-                              </td>
-                            </tr>
+                              </tr>
+                              {isActiveDetailOrder && detailDeletingItemIdx === idx && (
+                                <tr className="bg-rose-50">
+                                  <td colSpan={5} className="p-2.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-rose-950">
+                                      <span className="font-bold">
+                                        ยืนยันลบ <strong>"{it.name} ×{it.quantity}"</strong> ออกจากบิล?
+                                      </span>
+                                      <div className="flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          disabled={isDetailDeletingItem}
+                                          onClick={() => setDetailDeletingItemIdx(null)}
+                                          className="px-2.5 py-1 rounded-lg bg-white border border-stone-300 text-stone-700 font-bold cursor-pointer"
+                                        >
+                                          ยกเลิก
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isDetailDeletingItem}
+                                          onClick={async () => {
+                                            try {
+                                              setIsDetailDeletingItem(true);
+                                              const res = await removeOrderLineItem({
+                                                order: liveDetailOrder,
+                                                itemIndex: idx,
+                                              });
+                                              setDetailDeletingItemIdx(null);
+                                              if (res.isWholeOrderCancelled) {
+                                                onNotify(
+                                                  `🗑️ ลบ "${res.removedItemName}" (รายการสุดท้าย) — ยกเลิกออเดอร์ #${liveDetailOrder.orderNumber} แล้ว`,
+                                                  'info'
+                                                );
+                                                setDetailOrder(null);
+                                              } else {
+                                                onNotify(
+                                                  `🗑️ ลบ "${res.removedItemName}" แล้ว (ยอดรวม ฿${res.newTotal.toLocaleString()})`,
+                                                  'success'
+                                                );
+                                              }
+                                            } catch (err) {
+                                              const msg =
+                                                err instanceof Error
+                                                  ? err.message
+                                                  : 'ไม่สามารถลบรายการได้';
+                                              onNotify(msg, 'error');
+                                            } finally {
+                                              setIsDetailDeletingItem(false);
+                                            }
+                                          }}
+                                          className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-black flex items-center gap-1 cursor-pointer disabled:bg-stone-300"
+                                        >
+                                          {isDetailDeletingItem && (
+                                            <Loader2 className="w-3 h-3 animate-spin" />
+                                          )}
+                                          <span>ยืนยันลบ</span>
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
                           );
                         })}
                       </tbody>
@@ -3162,6 +3370,18 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
         order={liveQrModalOrder}
         settings={settings}
         isAdminMode={true}
+        onNotify={onNotify}
+      />
+
+      {/* 16. ORDER PER-ITEM ADD / EDIT / SWAP / DELETE MODAL */}
+      <OrderItemEditorModal
+        isOpen={Boolean(itemEditorTarget && liveItemEditorOrder)}
+        onClose={() => setItemEditorTarget(null)}
+        order={liveItemEditorOrder}
+        menus={menus}
+        initialItemIndex={itemEditorTarget?.initialItemIndex ?? null}
+        initialMode={itemEditorTarget?.initialMode ?? 'list'}
+        defaultPrepTimeMinutes={defaultPrepTimeMinutes}
         onNotify={onNotify}
       />
     </div>
