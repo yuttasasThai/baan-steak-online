@@ -2795,6 +2795,389 @@ export async function cancelOrderItem(params: {
   };
 }
 
+export interface UpdateOrderLineItemResult {
+  items: OrderItem[];
+  newSubtotal: number;
+  newTotal: number;
+  previousItemName: string;
+  updatedItemName: string;
+  didSwapMenu: boolean;
+}
+
+// Edit or swap a single menu line item inside an order (quantity, unit price, name, or switch to another menu)
+// Atomically restores stock on the old menu item (if swapped/decreased) and deducts from the new menu item.
+export async function updateOrderLineItem(params: {
+  order: Order;
+  itemIndex: number;
+  replacementMenu?: {
+    menuId: string;
+    name: string;
+    price: number;
+    prepTimeMinutes?: number;
+  };
+  nextName?: string;
+  nextPrice?: number;
+  nextQuantity?: number;
+}): Promise<UpdateOrderLineItemResult> {
+  const { order, itemIndex, replacementMenu, nextName, nextPrice, nextQuantity } = params;
+  const orderRef = doc(db, 'orders', order.id);
+  const nowIso = new Date().toISOString();
+
+  try {
+    return await runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(orderRef);
+      if (!snap.exists()) {
+        throw new Error('ไม่พบออเดอร์นี้ในระบบ');
+      }
+
+      const liveData = snap.data() || {};
+      const currentOrderStatus = normalizeOrderStatus(
+        (liveData.status as string | undefined) || order.status
+      );
+      if (Boolean(liveData.isCancelled || order.isCancelled || currentOrderStatus === 'ยกเลิก')) {
+        throw new Error('ออเดอร์นี้ถูกยกเลิกแล้ว ไม่สามารถแก้ไขรายการเมนูได้');
+      }
+      if (currentOrderStatus === 'เช็คบิล') {
+        throw new Error('ออเดอร์นี้เช็คบิลเรียบร้อยแล้ว ไม่สามารถแก้ไขรายการเมนูได้');
+      }
+
+      const rawItems = Array.isArray(liveData.items) ? liveData.items : order.items;
+      const currentItems: OrderItem[] = Array.isArray(rawItems)
+        ? rawItems.map((it: OrderItem) => ({ ...it }))
+        : [];
+
+      if (itemIndex < 0 || itemIndex >= currentItems.length) {
+        throw new Error('ไม่พบรายการอาหารที่ต้องการแก้ไข');
+      }
+
+      const oldItem = currentItems[itemIndex];
+      if (isOrderItemCancelled(oldItem)) {
+        throw new Error('รายการนี้ถูกยกเลิกแล้ว กรุณาเพิ่มเป็นรายการใหม่แทน');
+      }
+
+      const oldQty = Math.max(1, Math.round(Number(oldItem.quantity) || 1));
+      const newQty = Math.max(1, Math.round(Number(nextQuantity ?? oldQty) || 1));
+      const didSwapMenu = Boolean(replacementMenu && replacementMenu.menuId !== oldItem.menuId);
+      const targetMenuId = replacementMenu ? replacementMenu.menuId : oldItem.menuId;
+      const targetName = (
+        replacementMenu
+          ? replacementMenu.name
+          : typeof nextName === 'string' && nextName.trim()
+          ? nextName.trim()
+          : oldItem.name
+      ).slice(0, 120);
+      const targetPrice = Math.max(
+        0,
+        Number(
+          typeof nextPrice === 'number' && Number.isFinite(nextPrice)
+            ? nextPrice
+            : replacementMenu
+            ? replacementMenu.price
+            : oldItem.price
+        ) || 0
+      );
+      const targetPrepTime =
+        replacementMenu?.prepTimeMinutes !== undefined
+          ? replacementMenu.prepTimeMinutes
+          : oldItem.prepTimeMinutes;
+
+      const oldMenuRef =
+        oldItem.menuId && !oldItem.menuId.startsWith('custom_')
+          ? doc(db, 'menus', oldItem.menuId)
+          : null;
+      const newMenuRef =
+        didSwapMenu && targetMenuId && !targetMenuId.startsWith('custom_')
+          ? doc(db, 'menus', targetMenuId)
+          : null;
+
+      // Read all involved menu documents BEFORE performing writes inside the transaction
+      const shouldReadOldMenu = Boolean(oldMenuRef && (didSwapMenu || newQty !== oldQty));
+      const oldMenuSnap = shouldReadOldMenu && oldMenuRef ? await transaction.get(oldMenuRef) : null;
+      const newMenuSnap = newMenuRef ? await transaction.get(newMenuRef) : null;
+
+      const menuUpdates: Array<{ ref: ReturnType<typeof doc>; data: Record<string, any> }> = [];
+
+      if (!didSwapMenu) {
+        const deltaQty = newQty - oldQty;
+        if (deltaQty !== 0 && oldMenuSnap && oldMenuSnap.exists() && oldMenuRef) {
+          const mData = oldMenuSnap.data();
+          if (mData.trackStock) {
+            if (deltaQty > 0) {
+              const calc = computeStockAfterOrder(
+                {
+                  name: String(mData.name || targetName),
+                  isAvailable: mData.isAvailable !== false,
+                  trackStock: true,
+                  stockCount: typeof mData.stockCount === 'number' ? mData.stockCount : 0,
+                },
+                deltaQty
+              );
+              if (calc.shouldUpdate) {
+                menuUpdates.push({
+                  ref: oldMenuRef,
+                  data: {
+                    stockCount: calc.nextStockCount,
+                    isAvailable: calc.nextIsAvailable,
+                    updatedAt: nowIso,
+                    updatedBy: calc.autoClosed ? 'system-stock-auto-close' : 'admin-order-item-edit',
+                  },
+                });
+              }
+            } else {
+              const restored = normalizeStockCount(mData.stockCount) + Math.abs(deltaQty);
+              menuUpdates.push({
+                ref: oldMenuRef,
+                data: {
+                  stockCount: restored,
+                  isAvailable: restored > 0,
+                  updatedAt: nowIso,
+                  updatedBy: 'admin-order-item-restore',
+                },
+              });
+            }
+          }
+        }
+      } else {
+        if (oldMenuSnap && oldMenuSnap.exists() && oldMenuRef) {
+          const oldM = oldMenuSnap.data();
+          if (oldM.trackStock) {
+            const restoredOld = normalizeStockCount(oldM.stockCount) + oldQty;
+            menuUpdates.push({
+              ref: oldMenuRef,
+              data: {
+                stockCount: restoredOld,
+                isAvailable: restoredOld > 0,
+                updatedAt: nowIso,
+                updatedBy: 'admin-order-swap-restore',
+              },
+            });
+          }
+        }
+        if (newMenuSnap && newMenuSnap.exists() && newMenuRef) {
+          const newM = newMenuSnap.data();
+          const calc = computeStockAfterOrder(
+            {
+              name: String(newM.name || targetName),
+              isAvailable: newM.isAvailable !== false,
+              trackStock: Boolean(newM.trackStock),
+              stockCount: typeof newM.stockCount === 'number' ? newM.stockCount : 0,
+            },
+            newQty
+          );
+          if (calc.shouldUpdate) {
+            menuUpdates.push({
+              ref: newMenuRef,
+              data: {
+                stockCount: calc.nextStockCount,
+                isAvailable: calc.nextIsAvailable,
+                updatedAt: nowIso,
+                updatedBy: calc.autoClosed ? 'system-stock-auto-close' : 'admin-order-swap-deduct',
+              },
+            });
+          }
+        }
+      }
+
+      const updatedItem: OrderItem = {
+        ...oldItem,
+        menuId: targetMenuId,
+        name: targetName,
+        price: targetPrice,
+        quantity: newQty,
+        itemStatus: didSwapMenu ? 'รอทำ' : oldItem.itemStatus || 'รอทำ',
+      };
+      if (typeof targetPrepTime === 'number' && targetPrepTime > 0) {
+        updatedItem.prepTimeMinutes = Math.max(1, Math.min(180, Math.round(targetPrepTime)));
+      }
+
+      currentItems[itemIndex] = updatedItem;
+
+      const activeItems = currentItems.filter((it) => !isOrderItemCancelled(it));
+      const newSubtotal = activeItems.reduce(
+        (sum, it) => sum + (Number(it.price) || 0) * Math.max(1, Number(it.quantity) || 1),
+        0
+      );
+      const deliveryFee = Math.max(0, Number(liveData.deliveryFee ?? order.deliveryFee) || 0);
+      const newTotal = newSubtotal + deliveryFee;
+      const estimatedPrepMinutes = estimateOrderPrepMinutes(activeItems);
+
+      transaction.update(orderRef, {
+        items: currentItems,
+        subtotal: newSubtotal,
+        totalAmount: newTotal,
+        estimatedPrepMinutes,
+        cancelledItemsCount: currentItems.length - activeItems.length,
+        updatedAt: nowIso,
+      });
+
+      menuUpdates.forEach((mu) => transaction.update(mu.ref, mu.data));
+
+      return {
+        items: currentItems,
+        newSubtotal,
+        newTotal,
+        previousItemName: oldItem.name,
+        updatedItemName: targetName,
+        didSwapMenu,
+      };
+    });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('สินค้าหมด') ||
+        error.message.includes('สต๊อก') ||
+        error.message.includes('ถูกยกเลิก') ||
+        error.message.includes('เช็คบิล') ||
+        error.message.includes('ไม่พบ'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `orders/${order.id}`);
+    throw error;
+  }
+}
+
+export interface RemoveOrderLineItemResult {
+  items: OrderItem[];
+  removedItemName: string;
+  newSubtotal: number;
+  newTotal: number;
+  isWholeOrderCancelled: boolean;
+}
+
+// Permanently remove a menu line item from an active order (e.g. customer changed mind before prep)
+// Restores tracked stock cleanly; if no active items remain, cancels the whole order and frees any table.
+export async function removeOrderLineItem(params: {
+  order: Order;
+  itemIndex: number;
+}): Promise<RemoveOrderLineItemResult> {
+  const { order, itemIndex } = params;
+  const orderRef = doc(db, 'orders', order.id);
+  const nowIso = new Date().toISOString();
+
+  try {
+    const txResult = await runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(orderRef);
+      if (!snap.exists()) {
+        throw new Error('ไม่พบออเดอร์นี้ในระบบ');
+      }
+
+      const liveData = snap.data() || {};
+      const currentOrderStatus = normalizeOrderStatus(
+        (liveData.status as string | undefined) || order.status
+      );
+      if (Boolean(liveData.isCancelled || order.isCancelled || currentOrderStatus === 'ยกเลิก')) {
+        throw new Error('ออเดอร์นี้ถูกยกเลิกแล้ว');
+      }
+      if (currentOrderStatus === 'เช็คบิล') {
+        throw new Error('ออเดอร์นี้เช็คบิลเรียบร้อยแล้ว ไม่สามารถลบรายการเมนูได้');
+      }
+
+      const rawItems = Array.isArray(liveData.items) ? liveData.items : order.items;
+      const currentItems: OrderItem[] = Array.isArray(rawItems)
+        ? rawItems.map((it: OrderItem) => ({ ...it }))
+        : [];
+
+      if (itemIndex < 0 || itemIndex >= currentItems.length) {
+        throw new Error('ไม่พบรายการอาหารที่ต้องการลบ');
+      }
+
+      const targetItem = currentItems[itemIndex];
+      const shouldRestoreStock =
+        !isOrderItemCancelled(targetItem) &&
+        Boolean(targetItem.menuId) &&
+        !targetItem.menuId.startsWith('custom_');
+
+      const menuRef = shouldRestoreStock ? doc(db, 'menus', targetItem.menuId) : null;
+      const menuSnap = menuRef ? await transaction.get(menuRef) : null;
+
+      if (menuSnap && menuSnap.exists() && menuRef) {
+        const mData = menuSnap.data();
+        if (mData.trackStock) {
+          const qtyToRestore = Math.max(1, Math.round(Number(targetItem.quantity) || 1));
+          const restored = normalizeStockCount(mData.stockCount) + qtyToRestore;
+          transaction.update(menuRef, {
+            stockCount: restored,
+            isAvailable: restored > 0,
+            updatedAt: nowIso,
+            updatedBy: 'admin-order-item-delete-restore',
+          });
+        }
+      }
+
+      const remainingItems = currentItems.filter((_, idx) => idx !== itemIndex);
+      const activeItems = remainingItems.filter((it) => !isOrderItemCancelled(it));
+      const cancelledItemsCount = remainingItems.length - activeItems.length;
+
+      if (activeItems.length === 0) {
+        transaction.update(orderRef, {
+          items: remainingItems,
+          subtotal: 0,
+          totalAmount: 0,
+          estimatedPrepMinutes: 0,
+          cancelledItemsCount,
+          status: 'ยกเลิก' as OrderStatus,
+          isCancelled: true,
+          isArchived: true,
+          cancelledAt: nowIso,
+          cancelReason: `ลบรายการเมนูออกทั้งหมด (ล่าสุดลบ: ${targetItem.name})`,
+          updatedAt: nowIso,
+        });
+
+        return {
+          items: remainingItems,
+          removedItemName: targetItem.name,
+          newSubtotal: 0,
+          newTotal: 0,
+          isWholeOrderCancelled: true,
+        };
+      }
+
+      const newSubtotal = activeItems.reduce(
+        (sum, it) => sum + (Number(it.price) || 0) * Math.max(1, Number(it.quantity) || 1),
+        0
+      );
+      const deliveryFee = Math.max(0, Number(liveData.deliveryFee ?? order.deliveryFee) || 0);
+      const newTotal = newSubtotal + deliveryFee;
+      const nextEstimatedPrep = estimateOrderPrepMinutes(activeItems);
+
+      transaction.update(orderRef, {
+        items: remainingItems,
+        subtotal: newSubtotal,
+        totalAmount: newTotal,
+        estimatedPrepMinutes: nextEstimatedPrep,
+        cancelledItemsCount,
+        updatedAt: nowIso,
+      });
+
+      return {
+        items: remainingItems,
+        removedItemName: targetItem.name,
+        newSubtotal,
+        newTotal,
+        isWholeOrderCancelled: false,
+      };
+    });
+
+    if (txResult.isWholeOrderCancelled) {
+      await freeTableIfNoOtherActiveOrders(order);
+    }
+
+    return txResult;
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('ถูกยกเลิก') ||
+        error.message.includes('เช็คบิล') ||
+        error.message.includes('ไม่พบ'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `orders/${order.id}`);
+    throw error;
+  }
+}
+
 // Adjust target prep time (minutes) on an active order for kitchen pacing
 export async function adjustOrderPrepTime(
   orderId: string,
