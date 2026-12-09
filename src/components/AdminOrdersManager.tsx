@@ -758,7 +758,7 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
       );
 
       if (nextStatus === 'เช็คบิล') {
-        const hasTable = Boolean(order.tableNumber || /โต๊ะ\s*\d+/.test(order.customerName || ''));
+        const hasTable = extractOrderTableIdentifier(order) !== '';
         onNotify(
           hasTable
             ? `💰 เช็คบิลออเดอร์ #${order.orderNumber} เรียบร้อย (อัปเดตโต๊ะเป็น "โต๊ะว่าง" แล้ว)`

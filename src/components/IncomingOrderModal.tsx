@@ -168,18 +168,18 @@ export const IncomingOrderModal: React.FC<IncomingOrderModalProps> = ({
         await onUpdateStatus(order, nextStatus);
       } else if (onAcceptOrder && nextStatus === 'กำลังทำ') {
         await onAcceptOrder(order);
+      } else {
+        audioAlert.playOrderStatusAlert(
+          {
+            customerName: order.customerName,
+            tableNumber: order.tableNumber,
+            deliveryType: order.deliveryType,
+            orderNumber: order.orderNumber,
+            status: nextStatus,
+          },
+          nextStatus
+        );
       }
-      // 🔊 สั่งเล่นเสียงเตือนสถานะทันที
-      audioAlert.playOrderStatusAlert(
-        {
-          customerName: order.customerName,
-          tableNumber: order.tableNumber,
-          deliveryType: order.deliveryType,
-          orderNumber: order.orderNumber,
-          status: nextStatus,
-        },
-        nextStatus
-      );
     } finally {
       setProcessingOrderId(null);
     }
@@ -210,16 +210,6 @@ export const IncomingOrderModal: React.FC<IncomingOrderModalProps> = ({
     setProcessingOrderId(orderToCancel.id);
     try {
       await onCancelOrder(orderToCancel, cancelReason);
-      audioAlert.playOrderStatusAlert(
-        {
-          customerName: orderToCancel.customerName,
-          tableNumber: orderToCancel.tableNumber,
-          deliveryType: orderToCancel.deliveryType,
-          orderNumber: orderToCancel.orderNumber,
-          status: 'ยกเลิก',
-        },
-        'ยกเลิก'
-      );
       setOrderToCancel(null);
     } finally {
       setProcessingOrderId(null);

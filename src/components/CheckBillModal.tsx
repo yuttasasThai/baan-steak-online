@@ -257,9 +257,14 @@ export const CheckBillModal: React.FC<CheckBillModalProps> = ({
         );
       }
 
-      const hasTable = Boolean(
-        checkedOutOrder.tableNumber || /โต๊ะ\s*\d+/.test(checkedOutOrder.customerName || '')
-      );
+      const isExplicitNonDineIn =
+        checkedOutOrder.deliveryType === 'สั่งกลับบ้าน' ||
+        checkedOutOrder.deliveryType === 'นัดรับอาหาร' ||
+        checkedOutOrder.deliveryType === 'ส่งอาหารที่บ้าน' ||
+        Boolean(checkedOutOrder.deliveryType && checkedOutOrder.deliveryType.includes('ส่ง'));
+      const hasTable =
+        !isExplicitNonDineIn &&
+        Boolean(checkedOutOrder.tableNumber || /โต๊ะ\s*\d+/.test(checkedOutOrder.customerName || ''));
       onNotify(
         paymentMethod === 'โอนชำระ'
           ? `📲 เช็คบิลรับเงินโอน #${checkedOutOrder.orderNumber} ยอด ฿${(parsedTransferAmount ?? parsedFinalTotal).toLocaleString()} เรียบร้อย`

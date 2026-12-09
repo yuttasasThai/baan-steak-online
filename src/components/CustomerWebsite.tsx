@@ -269,6 +269,25 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
   // Table number from URL query (e.g. ?table=1)
   const [urlTableNumber, setUrlTableNumber] = useState<string | null>(null);
   const [selectedTableNumber, setSelectedTableNumber] = useState<number | null>(null);
+  const [completedOrderTableNumber, setCompletedOrderTableNumber] = useState<number | null>(null);
+
+  const handleSelectDiningType = (
+    nextType: 'ส่งอาหารที่บ้าน' | 'นัดรับอาหาร' | 'มาทานที่ร้าน' | 'สั่งกลับบ้าน'
+  ) => {
+    setDiningType(nextType);
+    setIsOutOfZoneProceed(null);
+    if (nextType !== 'มาทานที่ร้าน') {
+      // ล้างเลขโต๊ะและชื่อ/ที่อยู่อัตโนมัติของโต๊ะออกทันที เพื่อไม่ให้หลุดไปกับออเดอร์กลับบ้าน/ส่งบ้าน
+      setSelectedTableNumber(null);
+      setCustomerName((prev) => (/^โต๊ะ(?:ที่)?\s*\d+$/i.test(prev.trim()) ? '' : prev));
+      setAddress((prev) => (/^ทานที่ร้าน(?:\s*โต๊ะ\s*\d+)?/i.test(prev.trim()) ? '' : prev));
+    } else if (urlTableNumber) {
+      const parsed = Number(urlTableNumber);
+      if (!isNaN(parsed) && parsed > 0) {
+        setSelectedTableNumber((prev) => (prev !== null ? prev : parsed));
+      }
+    }
+  };
 
   // Parse URL query parameters (?table=, ?type=, ?category=)
   React.useEffect(() => {
@@ -700,13 +719,16 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
       return;
     }
 
-    const isTableOrder = Boolean(urlTableNumber || diningType === 'มาทานที่ร้าน');
+    const isTableOrder = diningType === 'มาทานที่ร้าน';
     const isTakeawayOrder = diningType === 'สั่งกลับบ้าน';
+    const sanitizedName = isTableOrder
+      ? customerName.trim()
+      : customerName.trim().replace(/^โต๊ะ(?:ที่)?\s*\d+$/i, '').trim();
     const effectiveName = isTableOrder
-      ? (customerName.trim() || (selectedTableNumber ? `โต๊ะ ${selectedTableNumber}` : 'ลูกค้าทานที่ร้าน'))
+      ? (sanitizedName || (selectedTableNumber ? `โต๊ะ ${selectedTableNumber}` : 'ลูกค้าทานที่ร้าน'))
       : isTakeawayOrder
-      ? (customerName.trim() || 'ลูกค้าสั่งกลับบ้าน')
-      : customerName.trim();
+      ? (sanitizedName || 'ลูกค้าสั่งกลับบ้าน')
+      : sanitizedName;
 
     // สำหรับทานที่ร้าน และ สั่งกลับบ้าน ช่องชื่อลูกค้าและเบอร์โทร ไม่บังคับใส่
     if (!isTableOrder && !isTakeawayOrder && !effectiveName) {
@@ -783,13 +805,22 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
         settings?.defaultPrepTimeMinutes
       );
 
+      const submittedTableNumber =
+        diningType === 'มาทานที่ร้าน'
+          ? selectedTableNumber !== null
+            ? selectedTableNumber
+            : urlTableNumber
+            ? Number(urlTableNumber)
+            : undefined
+          : undefined;
+
       const selectedTransferCheckout = paymentMethod === 'โอนชำระ';
       const orderNum = await createOrder({
         customerName: effectiveName,
         customerPhone: (isTableOrder || isTakeawayOrder) ? (customerPhone.trim() || '-') : customerPhone.trim(),
         address: effectiveAddress,
         deliveryType: diningType,
-        tableNumber: selectedTableNumber !== null ? selectedTableNumber : (urlTableNumber ? Number(urlTableNumber) : undefined),
+        tableNumber: submittedTableNumber,
         gps: diningType === 'ส่งอาหารที่บ้าน' ? gpsLocation : null,
         distanceKm: diningType === 'ส่งอาหารที่บ้าน' ? (distanceKm ?? 0) : 0,
         items: orderItemsPayload,
@@ -805,6 +836,7 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
 
       setCompletedOrderRewards([...customerRewardsNotice]);
       setCompletedOrderDiningType(diningType);
+      setCompletedOrderTableNumber(submittedTableNumber ?? null);
       setCompletedOrderIsOutOfZone(
         Boolean(diningType === 'ส่งอาหารที่บ้าน' && distanceKm !== null && distanceKm > 12)
       );
@@ -823,10 +855,13 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
       }
       setCart([]);
       setIsCartOpen(false);
-      // Clear customer name, phone, address, and payment selection so inputs won't repeat
+      // Clear customer name, phone, address, table, and payment selection so inputs won't repeat
       setCustomerName('');
       setCustomerPhone('');
       setAddress('');
+      if (!urlTableNumber || diningType !== 'มาทานที่ร้าน') {
+        setSelectedTableNumber(null);
+      }
       setGpsLocation(null);
       setIsOutOfZoneProceed(null);
       setPaymentMethod('เงินสด');
@@ -937,7 +972,8 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
             {tables.map((tbl) => {
               const isOccupied = tbl.isOccupied;
               const isMyScannedTable =
-                urlTableNumber &&
+                Boolean(urlTableNumber) &&
+                diningType === 'มาทานที่ร้าน' &&
                 (String(tbl.number) === urlTableNumber || tbl.name === `โต๊ะ ${urlTableNumber}`);
 
               return (
@@ -975,7 +1011,7 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
       )}
 
       {/* 2.1 Table Dine-in Welcome Banner (if opened from table QR/link) */}
-      {urlTableNumber && (
+      {urlTableNumber && diningType === 'มาทานที่ร้าน' && (
         <div className="w-full py-2.5 px-3.5 rounded-2xl bg-amber-50 text-amber-950 border border-amber-300 font-bold text-xs flex items-center justify-between shadow-xs animate-fadeIn">
           <div className="flex items-center gap-2">
             <span className="text-lg">🍽️</span>
@@ -996,7 +1032,7 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
       )}
 
       {/* 2.2 Pickup Welcome Banner */}
-      {!urlTableNumber && diningType === 'นัดรับอาหาร' && (
+      {(!urlTableNumber || diningType !== 'มาทานที่ร้าน') && diningType === 'นัดรับอาหาร' && (
         <div className="w-full py-2.5 px-3.5 rounded-2xl bg-amber-50 text-amber-950 border border-amber-300 font-bold text-xs flex items-center justify-between shadow-xs animate-fadeIn">
           <div className="flex items-center gap-2">
             <span className="text-lg">🛍️</span>
@@ -1942,7 +1978,7 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-stone-100 rounded-2xl border border-stone-200">
                     <button
                       type="button"
-                      onClick={() => setDiningType('มาทานที่ร้าน')}
+                      onClick={() => handleSelectDiningType('มาทานที่ร้าน')}
                       className={`py-2 px-1 text-center rounded-xl text-xs font-bold transition flex flex-col items-center gap-1 cursor-pointer ${
                         diningType === 'มาทานที่ร้าน'
                           ? 'bg-emerald-600 text-white shadow-xs font-black'
@@ -1955,7 +1991,7 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => setDiningType('สั่งกลับบ้าน')}
+                      onClick={() => handleSelectDiningType('สั่งกลับบ้าน')}
                       className={`py-2 px-1 text-center rounded-xl text-xs font-bold transition flex flex-col items-center gap-1 cursor-pointer ${
                         diningType === 'สั่งกลับบ้าน'
                           ? 'bg-purple-600 text-white shadow-xs font-black'
@@ -1968,7 +2004,7 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => setDiningType('ส่งอาหารที่บ้าน')}
+                      onClick={() => handleSelectDiningType('ส่งอาหารที่บ้าน')}
                       className={`py-2 px-1 text-center rounded-xl text-xs font-bold transition flex flex-col items-center gap-1 cursor-pointer ${
                         diningType === 'ส่งอาหารที่บ้าน'
                           ? 'bg-red-600 text-white shadow-xs font-black'
@@ -1981,10 +2017,7 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => {
-                        setDiningType('นัดรับอาหาร');
-                        setIsOutOfZoneProceed(null);
-                      }}
+                      onClick={() => handleSelectDiningType('นัดรับอาหาร')}
                       className={`py-2 px-1 text-center rounded-xl text-xs font-bold transition flex flex-col items-center gap-1 cursor-pointer ${
                         diningType === 'นัดรับอาหาร'
                           ? 'bg-amber-400 text-stone-950 font-black shadow-xs ring-2 ring-amber-300'
@@ -2164,14 +2197,14 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                 )}
 
                 {/* --- สรุปข้อมูลสำหรับผู้สั่งสแกนจากโต๊ะ --- */}
-                {(urlTableNumber || diningType === 'มาทานที่ร้าน') && (
+                {diningType === 'มาทานที่ร้าน' && (
                   <div className="p-3 bg-rose-50/70 rounded-2xl border border-rose-200 text-xs text-stone-800 space-y-1 animate-fadeIn">
                     <div className="font-extrabold text-red-700 flex items-center gap-1.5 text-xs">
                       <Store className="w-3.5 h-3.5 text-red-600 shrink-0" />
                       <span>{SHOP_INFO.name} (อ.ชุมแพ)</span>
                     </div>
                     <p className="text-[11px] text-stone-600 leading-relaxed">
-                      ออเดอร์นี้จะถูกส่งไปยังห้องครัวทันทีโดยระบุ {customerName || `โต๊ะ ${urlTableNumber || 1}`} (ไม่มีค่าจัดส่ง)
+                      ออเดอร์นี้จะถูกส่งไปยังห้องครัวทันทีโดยระบุ {customerName || (selectedTableNumber ? `โต๊ะ ${selectedTableNumber}` : urlTableNumber ? `โต๊ะ ${urlTableNumber}` : 'ลูกค้าทานที่ร้าน')} (ไม่มีค่าจัดส่ง)
                     </p>
                   </div>
                 )}
@@ -2603,11 +2636,13 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                 <div className="space-y-1">
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-full text-xs font-black">
                     <Store className="w-3.5 h-3.5 text-emerald-700" />
-                    <span>🍽️ รูปแบบ: มาทานที่ร้าน {selectedTableNumber ? `(โต๊ะ ${selectedTableNumber})` : ''}</span>
+                    <span>🍽️ รูปแบบ: มาทานที่ร้าน {completedOrderTableNumber ? `(โต๊ะ ${completedOrderTableNumber})` : ''}</span>
                   </span>
-                  <p className="text-[11px] text-stone-500 font-medium">
-                    ทางร้านกำลังปรุงอาหารและจะนำไปเสิร์ฟที่ โต๊ะ {selectedTableNumber || urlTableNumber} ครับ
-                  </p>
+                  {completedOrderTableNumber ? (
+                    <p className="text-[11px] text-stone-500 font-medium">
+                      ทางร้านกำลังปรุงอาหารและจะนำไปเสิร์ฟที่ โต๊ะ {completedOrderTableNumber} ครับ
+                    </p>
+                  ) : null}
                 </div>
               ) : completedOrderDiningType === 'สั่งกลับบ้าน' ? (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-purple-100 text-purple-900 border border-purple-300 rounded-full text-xs font-black">
