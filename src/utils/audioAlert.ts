@@ -9,79 +9,110 @@ export interface OrderSpeechTarget {
   items?: Array<{ name: string; quantity: number; isCancelled?: boolean; itemStatus?: string }>;
 }
 
-/**
- * รูปแบบตามที่ผู้ใช้กำหนด:
- * 1) เมื่อมีออเดอร์เข้า (สถานะ 'รับออเดอร์'):
- *    "ออเดอร์ของ" (โต๊ะที่.../คุณ... ทานที่ร้าน/โต๊ะที่.../คุณ... กลับบ้าน/คุณ...ส่งที่บ้าน) + "รับออเดอร์ มีรายการดังนี้ [เมนู 1 xจำนวน, เมนู 2 xจำนวน...]"
- * 2) เมื่อกดรับออเดอร์แล้ว (กำลังทำ / ส่งออเดอร์ / ส่งแล้ว):
- *    "ออเดอร์ของ" (โต๊ะที่.../คุณ... ทานที่ร้าน/...) + "สถานะออเดอร์" (ไม่ต้องมีเสียงรายการอาหาร)
- */
-export function formatOrderTargetDescription(order?: OrderSpeechTarget): string {
-  if (!order) return 'ลูกค้า';
+interface ExtractedOrderSpeechMeta {
+  tableNum: string;
+  cleanName: string;
+  hasName: boolean;
+  isTakeaway: boolean;
+  isPickup: boolean;
+  isDelivery: boolean;
+  isExplicitNonDineIn: boolean;
+}
 
-  // Extract table number
-  let tableNum = '';
-  if (order.tableNumber !== undefined && order.tableNumber !== null && String(order.tableNumber).trim() !== '') {
-    tableNum = String(order.tableNumber).replace(/^โต๊ะ(?:ที่)?\s*/i, '').trim();
-  }
-
-  const rawName = (order.customerName || '').trim();
-
-  // If tableNum not found, try to extract from customerName e.g. "โต๊ะ 1" or "โต๊ะที่ 1"
-  if (!tableNum) {
-    const match = rawName.match(/โต๊ะ(?:ที่)?\s*(\d+)/i);
-    if (match) {
-      tableNum = match[1];
-    }
-  }
-
-  // Clean customer name from table prefixes and generic placeholder text
-  let cleanName = rawName
-    .replace(/^โต๊ะ(?:ที่)?\s*\d+\s*(?:คุณ\s*)?/i, '')
-    .replace(/^ลูกค้าหน้าร้าน/i, '')
-    .replace(/^ลูกค้าทานที่ร้าน/i, '')
-    .replace(/^ลูกค้าสั่งกลับบ้าน/i, '')
-    .replace(/^คุณ\s*/i, '')
-    .trim();
-
-  // If cleanName is just the word "โต๊ะ" or a number, treat as no name
-  if (/^โต๊ะ\s*\d*$/i.test(cleanName) || /^\d+$/.test(cleanName)) {
-    cleanName = '';
-  }
-
-  const hasName = Boolean(cleanName);
-
-  const isDineIn =
-    order.deliveryType === 'มาทานที่ร้าน' ||
-    Boolean(tableNum) ||
-    (order.deliveryType !== 'สั่งกลับบ้าน' && order.deliveryType !== 'นัดรับอาหาร' && !order.deliveryType?.includes('ส่ง'));
-
+function extractOrderSpeechMeta(order: OrderSpeechTarget): ExtractedOrderSpeechMeta {
   const isTakeaway = order.deliveryType === 'สั่งกลับบ้าน';
   const isPickup = order.deliveryType === 'นัดรับอาหาร';
   const isDelivery =
     order.deliveryType === 'ส่งอาหารที่บ้าน' ||
     (Boolean(order.deliveryType) && order.deliveryType!.includes('ส่ง'));
+  const isExplicitNonDineIn = isTakeaway || isPickup || isDelivery;
 
-  if (isDineIn || Boolean(tableNum)) {
-    if (tableNum && hasName) {
-      return `โต๊ะที่ ${tableNum} คุณ${cleanName}`;
-    } else if (tableNum) {
-      return `โต๊ะที่ ${tableNum}`;
-    } else if (hasName) {
-      return `คุณ${cleanName} ทานที่ร้าน`;
+  let tableNum = '';
+  const rawName = (order.customerName || '').trim();
+
+  // เฉพาะออเดอร์ทานที่ร้านเท่านั้นที่ดึงเลขโต๊ะ (ป้องกันออเดอร์กลับบ้าน/ส่งบ้านไปอ่านเลขโต๊ะ)
+  if (!isExplicitNonDineIn) {
+    if (order.tableNumber !== undefined && order.tableNumber !== null && String(order.tableNumber).trim() !== '') {
+      tableNum = String(order.tableNumber).replace(/^โต๊ะ(?:ที่)?\s*/i, '').trim();
     }
-    return 'ลูกค้าทานที่ร้าน';
+    if (!tableNum) {
+      const match = rawName.match(/โต๊ะ(?:ที่)?\s*(\d+)/i);
+      if (match) {
+        tableNum = match[1];
+      }
+    }
   }
-  if (isTakeaway) {
-    return hasName ? `คุณ${cleanName} สั่งกลับบ้าน` : 'ลูกค้าสั่งกลับบ้าน';
+
+  let cleanName = rawName
+    .replace(/^โต๊ะ(?:ที่)?\s*\d+\s*(?:คุณ\s*)?/i, '')
+    .replace(/^ลูกค้าหน้าร้าน/i, '')
+    .replace(/^ลูกค้าทานที่ร้าน/i, '')
+    .replace(/^ลูกค้าสั่งกลับบ้าน/i, '')
+    .replace(/^ลูกค้านัดรับกลับบ้าน/i, '')
+    .replace(/^คุณ\s*/i, '')
+    .trim();
+
+  if (/^โต๊ะ\s*\d*$/i.test(cleanName) || /^\d+$/.test(cleanName)) {
+    cleanName = '';
   }
-  if (isPickup) {
-    return hasName ? `คุณ${cleanName} นัดรับกลับบ้าน` : 'ลูกค้านัดรับกลับบ้าน';
+
+  return {
+    tableNum,
+    cleanName,
+    hasName: Boolean(cleanName),
+    isTakeaway,
+    isPickup,
+    isDelivery,
+    isExplicitNonDineIn,
+  };
+}
+
+/**
+ * รูปแบบตามที่ผู้ใช้กำหนด:
+ * 1) เมื่อมีออเดอร์เข้า (สถานะ 'รับออเดอร์'):
+ *    "ออเดอร์ของ" (โต๊ะที่.../คุณ... ทานที่ร้าน/คุณ... สั่งกลับบ้าน/คุณ...ส่งที่บ้าน) + "รับออเดอร์ มีรายการดังนี้ [เมนู 1 xจำนวน, เมนู 2 xจำนวน...]"
+ * 2) เมื่อกดรับออเดอร์แล้ว (กำลังทำ / ส่งออเดอร์ / ส่งแล้ว):
+ *    "ออเดอร์ของ" (...) + "สถานะออเดอร์" (ไม่ต้องมีเสียงรายการอาหาร)
+ */
+export function formatOrderTargetDescription(order?: OrderSpeechTarget): string {
+  if (!order) return 'ลูกค้า';
+
+  const meta = extractOrderSpeechMeta(order);
+
+  // ตรวจสอบประเภทที่ไม่ใช่ทานที่ร้านก่อนเสมอ เพื่อไม่ให้หลุดไปอ่านเลขโต๊ะเด็ดขาด
+  if (meta.isTakeaway) {
+    return meta.hasName ? `คุณ${meta.cleanName} สั่งกลับบ้าน` : 'ลูกค้าสั่งกลับบ้าน';
   }
-  if (isDelivery) {
-    return hasName ? `คุณ${cleanName} ส่งที่บ้าน` : 'ลูกค้าส่งที่บ้าน';
+  if (meta.isPickup) {
+    return meta.hasName ? `คุณ${meta.cleanName} นัดรับกลับบ้าน` : 'ลูกค้านัดรับกลับบ้าน';
   }
-  return hasName ? `คุณ${cleanName}` : tableNum ? `โต๊ะที่ ${tableNum}` : 'ลูกค้า';
+  if (meta.isDelivery) {
+    return meta.hasName ? `คุณ${meta.cleanName} ส่งที่บ้าน` : 'ลูกค้าส่งที่บ้าน';
+  }
+
+  // กรณีทานที่ร้าน (มาทานที่ร้าน หรือ legacy ที่ไม่มี deliveryType)
+  if (meta.tableNum && meta.hasName) {
+    return `โต๊ะที่ ${meta.tableNum} คุณ${meta.cleanName}`;
+  }
+  if (meta.tableNum) {
+    return `โต๊ะที่ ${meta.tableNum}`;
+  }
+  if (meta.hasName) {
+    return `คุณ${meta.cleanName} ทานที่ร้าน`;
+  }
+  return 'ลูกค้าทานที่ร้าน';
+}
+
+function formatActiveOrderItemPhrases(order?: OrderSpeechTarget): string[] {
+  if (!order?.items || order.items.length === 0) return [];
+  const activeItems = order.items.filter(
+    (it) => !it.isCancelled && it.itemStatus !== 'ยกเลิก'
+  );
+  return activeItems.map((it) => {
+    const isDrink = /น้ำ|โค้ก|เป๊ปซี่|ชา|กาแฟ|นม|โซดา/i.test(it.name);
+    const unit = isDrink ? 'แก้ว' : 'จาน';
+    return `${it.name} ${it.quantity} ${unit}`;
+  });
 }
 
 export function formatOrderStatusSpeech(
@@ -91,29 +122,7 @@ export function formatOrderStatusSpeech(
   if (!order) return `มีออเดอร์เข้า ${statusText}`;
 
   const targetDesc = formatOrderTargetDescription(order);
-
-  // Extract table number & clean name for custom checkout sentence
-  let tableNum = '';
-  if (order.tableNumber !== undefined && order.tableNumber !== null && String(order.tableNumber).trim() !== '') {
-    tableNum = String(order.tableNumber).replace(/^โต๊ะ(?:ที่)?\s*/i, '').trim();
-  }
-  const rawName = (order.customerName || '').trim();
-  if (!tableNum) {
-    const match = rawName.match(/โต๊ะ(?:ที่)?\s*(\d+)/i);
-    if (match) tableNum = match[1];
-  }
-  let cleanName = rawName
-    .replace(/^โต๊ะ(?:ที่)?\s*\d+\s*(?:คุณ\s*)?/i, '')
-    .replace(/^ลูกค้าหน้าร้าน/i, '')
-    .replace(/^ลูกค้าทานที่ร้าน/i, '')
-    .replace(/^ลูกค้าสั่งกลับบ้าน/i, '')
-    .replace(/^คุณ\s*/i, '')
-    .trim();
-  if (/^โต๊ะ\s*\d*$/i.test(cleanName) || /^\d+$/.test(cleanName)) {
-    cleanName = '';
-  }
-  const hasName = Boolean(cleanName);
-  const isTakeaway = order.deliveryType === 'สั่งกลับบ้าน';
+  const meta = extractOrderSpeechMeta(order);
 
   // ปรับเสียงคำอ่านสถานะออเดอร์ให้เป็นธรรมชาติ ชัดเจน
   let statusPhrase = statusText;
@@ -125,14 +134,21 @@ export function formatOrderStatusSpeech(
   else if (statusText === 'ยกเลิก') statusPhrase = 'ยกเลิกแล้ว';
 
   if (statusText === 'เช็คบิล') {
-    if (tableNum && hasName) {
-      return `โต๊ะที่ ${tableNum} คุณ${cleanName} เช็คบิลแล้ว`;
-    } else if (tableNum) {
-      return `โต๊ะที่ ${tableNum} เช็คบิลแล้ว`;
-    } else if (hasName) {
-      return `คุณ${cleanName} เช็คบิลแล้ว`;
-    } else if (isTakeaway) {
-      return 'ลูกค้าสั่งกลับบ้าน เช็คบิลแล้ว';
+    if (meta.isTakeaway) {
+      return meta.hasName ? `คุณ${meta.cleanName} สั่งกลับบ้าน เช็คบิลแล้ว` : 'ลูกค้าสั่งกลับบ้าน เช็คบิลแล้ว';
+    }
+    if (meta.isPickup) {
+      return meta.hasName ? `คุณ${meta.cleanName} นัดรับกลับบ้าน เช็คบิลแล้ว` : 'ลูกค้านัดรับกลับบ้าน เช็คบิลแล้ว';
+    }
+    if (meta.isDelivery) {
+      return meta.hasName ? `คุณ${meta.cleanName} ส่งที่บ้าน เช็คบิลแล้ว` : 'ลูกค้าส่งที่บ้าน เช็คบิลแล้ว';
+    }
+    if (meta.tableNum && meta.hasName) {
+      return `โต๊ะที่ ${meta.tableNum} คุณ${meta.cleanName} เช็คบิลแล้ว`;
+    } else if (meta.tableNum) {
+      return `โต๊ะที่ ${meta.tableNum} เช็คบิลแล้ว`;
+    } else if (meta.hasName) {
+      return `คุณ${meta.cleanName} เช็คบิลแล้ว`;
     }
     return 'เช็คบิลแล้ว';
   }
@@ -140,24 +156,100 @@ export function formatOrderStatusSpeech(
   let result = `ออเดอร์ของ ${targetDesc} ${statusPhrase}`;
 
   // หากเป็นสถานะ "รับออเดอร์" (ออเดอร์ใหม่เข้าค้างรับ) ให้ไล่รายการอาหารทั้งหมดด้วย
-  // เมื่อกดรับแล้ว (สถานะอื่น เช่น กำลังทำ, ส่งออเดอร์, ส่งแล้ว) ไม่ต้องพูดรายการอาหาร
-  if (statusText === 'รับออเดอร์' && order.items && order.items.length > 0) {
-    const activeItems = order.items.filter(
-      (it) => !it.isCancelled && it.itemStatus !== 'ยกเลิก'
-    );
-    if (activeItems.length > 0) {
-      const itemsPhrase = activeItems
-        .map((it) => {
-          const isDrink = /น้ำ|โค้ก|เป๊ปซี่|ชา|กาแฟ|นม|โซดา/i.test(it.name);
-          const unit = isDrink ? 'แก้ว' : 'จาน';
-          return `${it.name} ${it.quantity} ${unit}`;
-        })
-        .join(', ');
-      result += ` มีรายการดังนี้ ${itemsPhrase}`;
+  if (statusText === 'รับออเดอร์') {
+    const itemPhrases = formatActiveOrderItemPhrases(order);
+    if (itemPhrases.length > 0) {
+      result += ` มีรายการดังนี้ ${itemPhrases.join(', ')}`;
     }
   }
 
   return result;
+}
+
+/**
+ * แตกประโยคพูดที่ยาว (เช่น รายการอาหารหลายเมนู) เป็นท่อนสั้นๆ เพื่อให้ Android Chrome / Chrome TTS
+ * พูดจบครบทุกเมนู ไม่ตัดกลางคันหรือเงียบหายเมื่อข้อความยาวเกิน ~120 ตัวอักษร
+ */
+function buildOrderSpeechSegments(
+  order?: OrderSpeechTarget,
+  statusText: string = 'รับออเดอร์'
+): string[] {
+  if (!order) return [formatOrderStatusSpeech(order, statusText)];
+  if (statusText !== 'รับออเดอร์') {
+    return splitSpeechTextIntoChunks(formatOrderStatusSpeech(order, statusText));
+  }
+
+  const targetDesc = formatOrderTargetDescription(order);
+  const headText = `ออเดอร์ของ ${targetDesc} รับออเดอร์`;
+  const itemPhrases = formatActiveOrderItemPhrases(order);
+
+  if (itemPhrases.length === 0) {
+    return [headText];
+  }
+
+  const fullText = `${headText} มีรายการดังนี้ ${itemPhrases.join(', ')}`;
+  if (fullText.length <= 95) {
+    return [fullText];
+  }
+
+  const segments: string[] = [`${headText} มีรายการดังนี้`];
+  let currentChunk = '';
+  let itemsInChunk = 0;
+
+  for (const phrase of itemPhrases) {
+    const candidate = currentChunk ? `${currentChunk}, ${phrase}` : phrase;
+    if (currentChunk && (candidate.length > 90 || itemsInChunk >= 2)) {
+      segments.push(currentChunk);
+      currentChunk = phrase;
+      itemsInChunk = 1;
+    } else {
+      currentChunk = candidate;
+      itemsInChunk++;
+    }
+  }
+  if (currentChunk) {
+    segments.push(currentChunk);
+  }
+
+  return segments;
+}
+
+function splitSpeechTextIntoChunks(text: string, maxChars = 105): string[] {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+
+  const parts = clean.split(/,\s*/).filter(Boolean);
+  if (parts.length <= 1) {
+    const words = clean.split(/\s+/).filter(Boolean);
+    const chunks: string[] = [];
+    let current = '';
+    for (const w of words) {
+      const candidate = current ? `${current} ${w}` : w;
+      if (current && candidate.length > maxChars) {
+        chunks.push(current);
+        current = w;
+      } else {
+        current = candidate;
+      }
+    }
+    if (current) chunks.push(current);
+    return chunks.length > 0 ? chunks : [clean];
+  }
+
+  const chunks: string[] = [];
+  let current = '';
+  for (const part of parts) {
+    const candidate = current ? `${current}, ${part}` : part;
+    if (current && candidate.length > maxChars) {
+      chunks.push(current);
+      current = part;
+    } else {
+      current = candidate;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks.length > 0 ? chunks : [clean];
 }
 
 export interface ItemStatusSpeechParams {
@@ -235,24 +327,11 @@ export function formatAllItemsCompletedSpeech(
 export function getTableAvailableSpeechOnCheckout(order?: OrderSpeechTarget): string | null {
   if (!order) return null;
 
-  let tableNum = '';
-  if (order.tableNumber !== undefined && order.tableNumber !== null && String(order.tableNumber).trim() !== '') {
-    tableNum = String(order.tableNumber).replace(/^โต๊ะ(?:ที่)?\s*/i, '').trim();
-  }
-  if (!tableNum && order.customerName) {
-    const match = order.customerName.match(/โต๊ะ(?:ที่)?\s*(\d+)/i);
-    if (match) tableNum = match[1];
-  }
+  const meta = extractOrderSpeechMeta(order);
+  if (meta.isExplicitNonDineIn) return null;
 
-  const isDineInOrTakeaway =
-    order.deliveryType === 'มาทานที่ร้าน' ||
-    order.deliveryType === 'สั่งกลับบ้าน' ||
-    Boolean(tableNum);
-
-  if (!isDineInOrTakeaway) return null;
-
-  if (tableNum) {
-    return `โต๊ะที่ ${tableNum} ว่างแล้ว`;
+  if (meta.tableNum) {
+    return `โต๊ะที่ ${meta.tableNum} ว่างแล้ว`;
   }
   if (order.deliveryType === 'มาทานที่ร้าน') {
     return 'โต๊ะว่างแล้ว';
@@ -350,6 +429,15 @@ function generateTransferChimeWavDataUri(): string {
   }
 }
 
+type SpeechSourceType = 'loop' | 'status' | 'item' | 'transfer' | 'manual';
+
+interface QueuedSpeechTask {
+  text: string;
+  source: SpeechSourceType;
+  generation: number;
+  onQueueDone?: () => void;
+}
+
 class AudioAlertService {
   private isAudioEnabled = true;
   private audioCtx: AudioContext | null = null;
@@ -361,17 +449,32 @@ class AudioAlertService {
 
   // Background and Tab Flashing state
   private originalDocumentTitle = '';
-  private titleFlashTimer: any = null;
+  private titleFlashTimer: ReturnType<typeof setInterval> | null = null;
   private titleFlashState = false;
 
-  private repeatTimer: any = null;
+  // Dynamic self-scheduling alert loop timers (prevents interrupting long menu speech)
+  private repeatCooldownTimer: ReturnType<typeof setTimeout> | null = null;
+  private repeatSafetyCeilingTimer: ReturnType<typeof setTimeout> | null = null;
+  private repeatStartDelayTimer: ReturnType<typeof setTimeout> | null = null;
   private isAlertLooping = false;
   private pendingOrdersList: OrderSpeechTarget[] = [];
   private currentCycleIndex = 0;
+  private lastPendingSignature = '';
+
+  // Priority & anti-cancellation guards
   private transferAlertPriorityUntilMs = 0;
+  private protectedSpeechUntilMs = 0;
+
+  // Robust sequential SpeechSynthesis queue & Chrome watchdog
   private activeUtterances = new Set<SpeechSynthesisUtterance>();
-  private hasPrimedSpeech = false;
+  private speechQueue: QueuedSpeechTask[] = [];
+  private isSpeakingQueueActive = false;
+  private currentSpeechSource: SpeechSourceType | null = null;
+  private speechGeneration = 0;
   private pendingSpeakTimer: ReturnType<typeof setTimeout> | null = null;
+  private speechWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  private speechKeepaliveTimer: ReturnType<typeof setInterval> | null = null;
+  private hasPrimedSpeech = false;
   private stateListeners = new Set<() => void>();
 
   constructor() {
@@ -394,14 +497,12 @@ class AudioAlertService {
       window.addEventListener('touchstart', unlockHandler, { passive: true });
       window.addEventListener('keydown', unlockHandler, { passive: true });
 
-      // Stop title flash when user switches back to this tab
       document.addEventListener('visibilitychange', () => {
         if (!document.hidden && !this.isAlertLooping) {
           this.stopTitleFlash();
         }
       });
 
-      // Pre-warm SpeechSynthesis voices if available
       if ('speechSynthesis' in window) {
         window.speechSynthesis.getVoices();
         window.speechSynthesis.onvoiceschanged = () => {
@@ -446,9 +547,6 @@ class AudioAlertService {
     this.notifyStateListeners();
   }
 
-  /**
-   * Request system notification permission (for background tab Chrome alerts)
-   */
   public async requestNotificationPermission(): Promise<boolean> {
     if (typeof window === 'undefined' || !('Notification' in window)) return false;
     try {
@@ -471,7 +569,6 @@ class AudioAlertService {
         ctx.resume().catch(() => {});
       }
 
-      // Pre-create and unlock the Thai spoken audio element on user gesture
       if (!this.voiceAudioElement && typeof window !== 'undefined') {
         try {
           const audio = new Audio('/order-alert.mp3');
@@ -495,14 +592,13 @@ class AudioAlertService {
         }
       }
 
-      // Pre-warm and prime SpeechSynthesis inside user gesture so Android Chrome allows async real-time alerts
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         try {
           window.speechSynthesis.getVoices();
           if (window.speechSynthesis.paused) {
             window.speechSynthesis.resume();
           }
-          if (!this.hasPrimedSpeech && !window.speechSynthesis.speaking && !window.speechSynthesis.pending) {
+          if (!this.hasPrimedSpeech && !window.speechSynthesis.speaking && !window.speechSynthesis.pending && !this.isSpeakingQueueActive) {
             this.hasPrimedSpeech = true;
             const silentPrime = new SpeechSynthesisUtterance(' ');
             silentPrime.lang = 'th-TH';
@@ -520,7 +616,6 @@ class AudioAlertService {
         }
       }
 
-      // Request notification permission quietly on first user gesture
       if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
         Notification.requestPermission().catch(() => {});
       }
@@ -558,7 +653,6 @@ class AudioAlertService {
       const now = ctx.currentTime;
 
       if (variant === 'transfer') {
-        // Bright 3-note PromptPay / cash-register rising chime (C6 -> E6 -> G6)
         const notes = [
           { freq: 1046.5, delay: 0, gain: 0.34, dur: 0.16 },
           { freq: 1318.5, delay: 0.1, gain: 0.36, dur: 0.16 },
@@ -584,7 +678,7 @@ class AudioAlertService {
         const osc1 = ctx.createOscillator();
         const gain1 = ctx.createGain();
         osc1.type = 'sine';
-        osc1.frequency.setValueAtTime(783.99, now); // G5
+        osc1.frequency.setValueAtTime(783.99, now);
         gain1.gain.setValueAtTime(0, now);
         gain1.gain.linearRampToValueAtTime(0.28, now + 0.02);
         gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
@@ -596,7 +690,7 @@ class AudioAlertService {
         const osc2 = ctx.createOscillator();
         const gain2 = ctx.createGain();
         osc2.type = 'sine';
-        osc2.frequency.setValueAtTime(1046.5, now + 0.09); // C6
+        osc2.frequency.setValueAtTime(1046.5, now + 0.09);
         gain2.gain.setValueAtTime(0, now + 0.09);
         gain2.gain.linearRampToValueAtTime(0.32, now + 0.11);
         gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
@@ -607,7 +701,6 @@ class AudioAlertService {
         return;
       }
 
-      // Note 1: E5 (659.25 Hz)
       const osc1 = ctx.createOscillator();
       const gain1 = ctx.createGain();
       osc1.type = 'sine';
@@ -620,7 +713,6 @@ class AudioAlertService {
       osc1.start(now);
       osc1.stop(now + 0.5);
 
-      // Note 2: C5 (523.25 Hz)
       const osc2 = ctx.createOscillator();
       const gain2 = ctx.createGain();
       osc2.type = 'sine';
@@ -637,9 +729,6 @@ class AudioAlertService {
     }
   }
 
-  /**
-   * Play alert tone: two-tone doorbell chime ('order'), snappy chime ('item'), or bright coin/transfer triple-ding ('transfer')
-   */
   public playChime(variant: 'order' | 'item' | 'transfer' = 'order'): void {
     const ctx = this.getAudioContext();
     if (!ctx) return;
@@ -661,10 +750,6 @@ class AudioAlertService {
     }
   }
 
-  /**
-   * Play real Thai voice audio ("มีออเดอร์เข้า")
-   * Uses HTMLAudioElement which continues playing even when Chrome tab is in background!
-   */
   public playSpokenVoiceAudio(): Promise<void> {
     return new Promise((resolve) => {
       let resolved = false;
@@ -686,7 +771,6 @@ class AudioAlertService {
         audio.volume = 1.0;
         audio.onended = onDone;
         audio.onerror = () => {
-          // Fallback to embedded base64 audio
           try {
             const fallbackAudio = new Audio(ORDER_ALERT_AUDIO_DATA_URI);
             fallbackAudio.volume = 1.0;
@@ -701,7 +785,6 @@ class AudioAlertService {
         const playPromise = audio.play();
         if (playPromise) {
           playPromise.catch(() => {
-            // Attempt fallback to base64
             try {
               const fallbackAudio = new Audio(ORDER_ALERT_AUDIO_DATA_URI);
               fallbackAudio.volume = 1.0;
@@ -717,7 +800,6 @@ class AudioAlertService {
         onDone();
       }
 
-      // Safety timeout
       setTimeout(onDone, 2600);
     });
   }
@@ -755,72 +837,230 @@ class AudioAlertService {
     };
   }
 
-  /**
-   * Speak supplementary text using Web Speech API (e.g. "โต๊ะ 1" or "รับกลับบ้าน")
-   */
-  public speakText(text: string, cancelPrevious = false): boolean {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
+  private clearSpeechRuntimeTimers(): void {
+    if (this.pendingSpeakTimer) {
+      clearTimeout(this.pendingSpeakTimer);
+      this.pendingSpeakTimer = null;
+    }
+    if (this.speechWatchdogTimer) {
+      clearTimeout(this.speechWatchdogTimer);
+      this.speechWatchdogTimer = null;
+    }
+    if (this.speechKeepaliveTimer) {
+      clearInterval(this.speechKeepaliveTimer);
+      this.speechKeepaliveTimer = null;
+    }
+  }
+
+  private findPreferredThaiVoice(synth: SpeechSynthesis): SpeechSynthesisVoice | undefined {
+    const voices = synth.getVoices();
+    return (
+      voices.find((v) => v.lang.toLowerCase() === 'th-th') ||
+      voices.find((v) => v.lang.toLowerCase().includes('th') || v.name.toLowerCase().includes('thai'))
+    );
+  }
+
+  private enqueueSpeechSegments(
+    segments: string[],
+    options: {
+      cancelPrevious?: boolean;
+      source?: SpeechSourceType;
+      onComplete?: () => void;
+    } = {}
+  ): boolean {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      options.onComplete?.();
+      return false;
+    }
+
+    const cleanSegments = segments.map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    if (cleanSegments.length === 0) {
+      options.onComplete?.();
+      return false;
+    }
 
     try {
       const synth = window.speechSynthesis;
-      if (this.pendingSpeakTimer) {
-        clearTimeout(this.pendingSpeakTimer);
-        this.pendingSpeakTimer = null;
-      }
+      const source = options.source || 'manual';
+      const cancelPrev = Boolean(options.cancelPrevious);
 
-      const wasBusy = synth.speaking || synth.pending;
-      if (cancelPrevious) {
-        synth.cancel();
-      }
-      if (synth.paused) {
-        synth.resume();
-      }
+      if (cancelPrev) {
+        this.speechGeneration++;
+        this.speechQueue = [];
+        this.clearSpeechRuntimeTimers();
+        this.isSpeakingQueueActive = false;
+        this.currentSpeechSource = null;
+        this.activeUtterances.clear();
+        const wasBusy = synth.speaking || synth.pending;
+        if (wasBusy) {
+          synth.cancel();
+        }
+        const gen = this.speechGeneration;
+        cleanSegments.forEach((seg, idx) => {
+          this.speechQueue.push({
+            text: seg,
+            source,
+            generation: gen,
+            onQueueDone: idx === cleanSegments.length - 1 ? options.onComplete : undefined,
+          });
+        });
 
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = 'th-TH';
-      utterance.rate = 1.0;
-      utterance.pitch = 1.05;
-      utterance.volume = 1.0;
-
-      const voices = synth.getVoices();
-      const thaiVoice = voices.find(
-        (v) => v.lang.toLowerCase().includes('th') || v.name.toLowerCase().includes('thai')
-      );
-      if (thaiVoice) {
-        utterance.voice = thaiVoice;
-      }
-
-      // Hold reference so Android Chrome doesn't GC the utterance mid-speech
-      this.activeUtterances.add(utterance);
-      const release = () => this.activeUtterances.delete(utterance);
-      utterance.onend = release;
-      utterance.onerror = release;
-      setTimeout(release, 15000);
-
-      if (cancelPrevious && wasBusy) {
-        // Android Chrome drops utterances if speak() runs 0ms after cancel()
+        // Android Chrome drops speech if speak() fires 0ms after synth.cancel()
         this.pendingSpeakTimer = setTimeout(() => {
           this.pendingSpeakTimer = null;
-          try {
-            if (synth.paused) synth.resume();
-            synth.speak(utterance);
-          } catch {
-            release();
-          }
-        }, 65);
-      } else {
-        synth.speak(utterance);
+          this.pumpSpeechQueue(gen);
+        }, wasBusy ? 95 : 0);
+        return true;
+      }
+
+      // Non-cancelling append: if Chrome speechSynthesis is stuck wedged silently, recover cleanly
+      if (!this.isSpeakingQueueActive && (synth.speaking || synth.pending) && this.activeUtterances.size === 0) {
+        synth.cancel();
+      }
+
+      const gen = this.speechGeneration;
+      cleanSegments.forEach((seg, idx) => {
+        this.speechQueue.push({
+          text: seg,
+          source,
+          generation: gen,
+          onQueueDone: idx === cleanSegments.length - 1 ? options.onComplete : undefined,
+        });
+      });
+
+      if (!this.isSpeakingQueueActive) {
+        this.pumpSpeechQueue(gen);
       }
       return true;
     } catch (err) {
-      console.warn('SpeechSynthesis error:', err);
+      console.warn('SpeechSynthesis queue error:', err);
+      options.onComplete?.();
       return false;
     }
   }
 
+  private pumpSpeechQueue(expectedGeneration: number): void {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (expectedGeneration !== this.speechGeneration) return;
+
+    this.clearSpeechRuntimeTimers();
+
+    const nextTask = this.speechQueue.shift();
+    if (!nextTask) {
+      this.isSpeakingQueueActive = false;
+      this.currentSpeechSource = null;
+      return;
+    }
+    if (nextTask.generation !== this.speechGeneration) {
+      this.isSpeakingQueueActive = false;
+      this.currentSpeechSource = null;
+      return;
+    }
+
+    const synth = window.speechSynthesis;
+    if (synth.paused) {
+      try {
+        synth.resume();
+      } catch {
+        // ignore
+      }
+    }
+
+    this.isSpeakingQueueActive = true;
+    this.currentSpeechSource = nextTask.source;
+
+    const utterance = new SpeechSynthesisUtterance(nextTask.text);
+    utterance.lang = 'th-TH';
+    utterance.rate = 1.0;
+    utterance.pitch = 1.05;
+    utterance.volume = 1.0;
+
+    const thaiVoice = this.findPreferredThaiVoice(synth);
+    if (thaiVoice) {
+      utterance.voice = thaiVoice;
+    }
+
+    // Hold strong reference until actual end/error/watchdog so Android GC never kills speech mid-sentence
+    this.activeUtterances.add(utterance);
+
+    let settled = false;
+    const finishTask = (didTimeout: boolean) => {
+      if (settled) return;
+      settled = true;
+      this.activeUtterances.delete(utterance);
+      this.clearSpeechRuntimeTimers();
+
+      if (didTimeout) {
+        try {
+          synth.cancel();
+        } catch {
+          // ignore
+        }
+      }
+
+      if (nextTask.generation !== this.speechGeneration) {
+        this.isSpeakingQueueActive = false;
+        this.currentSpeechSource = null;
+        return;
+      }
+
+      if (this.speechQueue.length === 0) {
+        this.isSpeakingQueueActive = false;
+        this.currentSpeechSource = null;
+        try {
+          nextTask.onQueueDone?.();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      // Brief natural pause between menu chunks for crisp Thai pronunciation
+      const delayMs = didTimeout ? 95 : 45;
+      this.pendingSpeakTimer = setTimeout(() => {
+        this.pendingSpeakTimer = null;
+        this.pumpSpeechQueue(expectedGeneration);
+      }, delayMs);
+    };
+
+    utterance.onend = () => finishTask(false);
+    utterance.onerror = () => finishTask(false);
+
+    // Keep Chrome/Android Web Speech alive if OS auto-pauses
+    this.speechKeepaliveTimer = setInterval(() => {
+      if (synth.paused) {
+        try {
+          synth.resume();
+        } catch {
+          // ignore
+        }
+      }
+    }, 1000);
+
+    // Watchdog: prevents silent Chromium hangs from freezing future menu alerts
+    const estimatedTimeoutMs = Math.max(7000, Math.min(18000, nextTask.text.length * 165));
+    this.speechWatchdogTimer = setTimeout(() => {
+      finishTask(true);
+    }, estimatedTimeoutMs);
+
+    try {
+      synth.speak(utterance);
+    } catch {
+      finishTask(true);
+    }
+  }
+
   /**
-   * Send background Chrome notification when tab is in background
+   * Speak text (automatically chunked & sequentially queued for reliability)
    */
+  public speakText(text: string, cancelPrevious = false): boolean {
+    const chunks = splitSpeechTextIntoChunks(text);
+    return this.enqueueSpeechSegments(chunks, {
+      cancelPrevious,
+      source: 'manual',
+    });
+  }
+
   public sendBackgroundNotification(orderInfoText: string, titleText?: string): void {
     if (typeof window === 'undefined' || !('Notification' in window)) return;
     try {
@@ -842,9 +1082,6 @@ class AudioAlertService {
     }
   }
 
-  /**
-   * Start title flashing so other Chrome tabs see the alert in their tab bar
-   */
   private startTitleFlash(count = 1): void {
     if (typeof window === 'undefined') return;
     if (this.titleFlashTimer) return;
@@ -870,17 +1107,119 @@ class AudioAlertService {
     }
   }
 
+  private clearRepeatLoopTimers(): void {
+    if (this.repeatCooldownTimer) {
+      clearTimeout(this.repeatCooldownTimer);
+      this.repeatCooldownTimer = null;
+    }
+    if (this.repeatSafetyCeilingTimer) {
+      clearTimeout(this.repeatSafetyCeilingTimer);
+      this.repeatSafetyCeilingTimer = null;
+    }
+    if (this.repeatStartDelayTimer) {
+      clearTimeout(this.repeatStartDelayTimer);
+      this.repeatStartDelayTimer = null;
+    }
+  }
+
+  private scheduleNextLoopCycle(delayMs: number): void {
+    if (!this.isAlertLooping || this.pendingOrdersList.length === 0) {
+      return;
+    }
+    if (this.repeatCooldownTimer) {
+      clearTimeout(this.repeatCooldownTimer);
+    }
+    this.repeatCooldownTimer = setTimeout(() => {
+      this.repeatCooldownTimer = null;
+      if (!this.isAlertLooping || this.pendingOrdersList.length === 0) {
+        this.stopRepeatingOrderAlert();
+        return;
+      }
+      this.runLoopCycle();
+    }, delayMs);
+  }
+
+  private runLoopCycle(): void {
+    if (!this.isAlertLooping || this.pendingOrdersList.length === 0) {
+      return;
+    }
+
+    if (!this.isAudioEnabled) {
+      this.scheduleNextLoopCycle(6000);
+      return;
+    }
+
+    // Wait cleanly if a higher-priority transfer/status/item speech is still protected
+    if (Date.now() < this.transferAlertPriorityUntilMs || Date.now() < this.protectedSpeechUntilMs) {
+      this.scheduleNextLoopCycle(1800);
+      return;
+    }
+
+    // Do not cut off an active non-loop speech task if still speaking
+    if (this.isSpeakingQueueActive && this.currentSpeechSource !== 'loop') {
+      this.scheduleNextLoopCycle(1500);
+      return;
+    }
+
+    const targetOrder =
+      this.pendingOrdersList[this.currentCycleIndex % this.pendingOrdersList.length];
+    this.currentCycleIndex++;
+
+    this.unlock();
+    this.playChime('order');
+
+    const segments = buildOrderSpeechSegments(targetOrder, targetOrder?.status || 'รับออเดอร์');
+
+    // Safety ceiling: ensures loop resumes even if speech API is blocked in an inactive tab
+    if (this.repeatSafetyCeilingTimer) {
+      clearTimeout(this.repeatSafetyCeilingTimer);
+    }
+    const maxCycleMs = Math.max(9000, Math.min(35000, segments.join(' ').length * 165 + 4500));
+    this.repeatSafetyCeilingTimer = setTimeout(() => {
+      this.repeatSafetyCeilingTimer = null;
+      if (this.isAlertLooping && this.pendingOrdersList.length > 0 && !this.repeatCooldownTimer) {
+        this.scheduleNextLoopCycle(500);
+      }
+    }, maxCycleMs);
+
+    if (this.repeatStartDelayTimer) {
+      clearTimeout(this.repeatStartDelayTimer);
+    }
+    this.repeatStartDelayTimer = setTimeout(() => {
+      this.repeatStartDelayTimer = null;
+      if (!this.isAlertLooping || this.pendingOrdersList.length === 0) return;
+      if (Date.now() < this.transferAlertPriorityUntilMs || Date.now() < this.protectedSpeechUntilMs) {
+        this.scheduleNextLoopCycle(1800);
+        return;
+      }
+
+      const ok = this.enqueueSpeechSegments(segments, {
+        cancelPrevious: this.currentSpeechSource === 'loop',
+        source: 'loop',
+        onComplete: () => {
+          if (this.repeatSafetyCeilingTimer) {
+            clearTimeout(this.repeatSafetyCeilingTimer);
+            this.repeatSafetyCeilingTimer = null;
+          }
+          if (this.isAlertLooping && this.pendingOrdersList.length > 0) {
+            // เว้น 3.8 วินาทีหลังจากพูดครบทุกเมนูแล้วค่อยวนซ้ำรอบถัดไป ไม่ตัดกลางประโยค
+            this.scheduleNextLoopCycle(3800);
+          }
+        },
+      });
+
+      if (!ok) {
+        this.scheduleNextLoopCycle(5500);
+      }
+    }, 280);
+  }
+
   /**
-   * Play single alert cycle with the exact template:
-   * "ออเดอร์ของ (โต๊ะที่.../คุณ... ทานที่ร้าน/โต๊ะที่.../คุณ... กลับบ้าน/คุณ...ส่งที่บ้าน) + สถานะออเดอร์"
+   * Play single alert cycle with full chunked menu speech
    */
   public playOneAlertCycle(): void {
     if (!this.isAudioEnabled) return;
-
-    // If a transfer announcement ("เงินเข้าแล้ว...") just started, let it finish cleanly without overlapping
-    if (Date.now() < this.transferAlertPriorityUntilMs) {
-      return;
-    }
+    if (Date.now() < this.transferAlertPriorityUntilMs) return;
 
     const targetOrder =
       this.pendingOrdersList.length > 0
@@ -888,15 +1227,16 @@ class AudioAlertService {
         : undefined;
 
     this.currentCycleIndex++;
-
     this.unlock();
-    this.playChime();
+    this.playChime('order');
 
-    const speechText = formatOrderStatusSpeech(targetOrder, targetOrder?.status || 'รับออเดอร์');
-
+    const segments = buildOrderSpeechSegments(targetOrder, targetOrder?.status || 'รับออเดอร์');
     setTimeout(() => {
       if (Date.now() < this.transferAlertPriorityUntilMs) return;
-      this.speakText(speechText);
+      this.enqueueSpeechSegments(segments, {
+        cancelPrevious: false,
+        source: 'loop',
+      });
     }, 280);
   }
 
@@ -906,34 +1246,46 @@ class AudioAlertService {
    */
   public playOrderStatusAlert(order?: OrderSpeechTarget, status: string = 'รับออเดอร์'): void {
     if (!this.isAudioEnabled) return;
+    this.protectedSpeechUntilMs = Date.now() + 4500;
     this.unlock();
     this.playChime('order');
 
-    const speechText = formatOrderStatusSpeech(order, status);
+    const segments = buildOrderSpeechSegments(order, status);
     const tableFreeSpeech = status === 'เช็คบิล' ? getTableAvailableSpeechOnCheckout(order) : null;
-    const notifBody = tableFreeSpeech ? `${speechText} (${tableFreeSpeech})` : speechText;
-    this.sendBackgroundNotification(notifBody);
+    if (tableFreeSpeech) {
+      segments.push(tableFreeSpeech);
+    }
+
+    const fullPreview = segments.join(' ');
+    this.sendBackgroundNotification(fullPreview);
 
     setTimeout(() => {
-      this.speakText(speechText);
-      if (tableFreeSpeech) {
-        this.speakText(tableFreeSpeech);
-      }
-    }, 280);
+      // ล้างรอบวนลูปเดิมก่อนพูดสถานะใหม่ (ยกเว้นเสียงเงินเข้าที่กำลังทำงานอยู่)
+      const shouldCancel = Date.now() >= this.transferAlertPriorityUntilMs && this.currentSpeechSource === 'loop';
+      this.enqueueSpeechSegments(segments, {
+        cancelPrevious: shouldCancel,
+        source: 'status',
+      });
+    }, 260);
   }
 
   /**
    * Trigger immediate voice alert when a single menu item's status inside an order is updated
-   * e.g. "โต๊ะที่ 1 สเต็กหมู กำลังทำ" / "โต๊ะที่ 1 สเต็กหมู เสิร์ฟแล้ว, เหลืออีก 1 รายการ"
    */
   public playItemStatusAlert(params: ItemStatusSpeechParams): void {
     if (!this.isAudioEnabled) return;
+    this.protectedSpeechUntilMs = Date.now() + 3500;
     this.unlock();
     this.playChime('item');
 
     const speechText = formatOrderItemStatusSpeech(params);
+    const segments = splitSpeechTextIntoChunks(speechText);
     setTimeout(() => {
-      this.speakText(speechText, true);
+      const canCancel = Date.now() >= this.transferAlertPriorityUntilMs;
+      this.enqueueSpeechSegments(segments, {
+        cancelPrevious: canCancel,
+        source: 'item',
+      });
     }, 180);
   }
 
@@ -942,12 +1294,18 @@ class AudioAlertService {
    */
   public playAllItemsCompletedAlert(order?: OrderSpeechTarget, totalLines?: number): void {
     if (!this.isAudioEnabled) return;
+    this.protectedSpeechUntilMs = Date.now() + 3500;
     this.unlock();
     this.playChime('item');
 
     const speechText = formatAllItemsCompletedSpeech(order, totalLines);
+    const segments = splitSpeechTextIntoChunks(speechText);
     setTimeout(() => {
-      this.speakText(speechText, true);
+      const canCancel = Date.now() >= this.transferAlertPriorityUntilMs;
+      this.enqueueSpeechSegments(segments, {
+        cancelPrevious: canCancel,
+        source: 'item',
+      });
     }, 180);
   }
 
@@ -958,12 +1316,18 @@ class AudioAlertService {
     isWholeOrderCancelled?: boolean;
   }): void {
     if (!this.isAudioEnabled) return;
+    this.protectedSpeechUntilMs = Date.now() + 4000;
     this.unlock();
     this.playChime('item');
 
     const speechText = formatItemCancelledSpeech(params);
+    const segments = splitSpeechTextIntoChunks(speechText);
     setTimeout(() => {
-      this.speakText(speechText, true);
+      const canCancel = Date.now() >= this.transferAlertPriorityUntilMs;
+      this.enqueueSpeechSegments(segments, {
+        cancelPrevious: canCancel,
+        source: 'item',
+      });
     }, 180);
   }
 
@@ -1006,12 +1370,11 @@ class AudioAlertService {
       };
     }
 
-    // Reserve priority window so incoming-order loop or accept-button cancel does not swallow this announcement
     this.transferAlertPriorityUntilMs = Date.now() + 6500;
+    this.protectedSpeechUntilMs = Date.now() + 6500;
     this.unlock();
     this.playChime('transfer');
 
-    // Play HTML5 WAV chime fallback as well so background Chrome tabs / locked Android screens still emit chime
     try {
       if (!this.transferChimeDataUri && typeof window !== 'undefined') {
         this.transferChimeDataUri = generateTransferChimeWavDataUri();
@@ -1038,8 +1401,12 @@ class AudioAlertService {
       '💰 เงินเข้าแล้ว! (ร้านบ้าน สเต็ก)'
     );
 
+    const segments = splitSpeechTextIntoChunks(speechText);
     setTimeout(() => {
-      this.speakText(speechText, true);
+      this.enqueueSpeechSegments(segments, {
+        cancelPrevious: true,
+        source: 'transfer',
+      });
     }, 340);
 
     return {
@@ -1052,24 +1419,23 @@ class AudioAlertService {
 
   /**
    * Start repeating alert loop until all pending incoming orders are accepted
-   * Works both in active tab and background Google Chrome tabs!
    */
   public startRepeatingOrderAlert(orders: OrderSpeechTarget[] = []): void {
     this.pendingOrdersList = [...orders];
+    this.lastPendingSignature = this.pendingOrdersList
+      .map((o) => `${o.orderNumber || o.customerName || ''}:${o.items?.length || 0}`)
+      .join('|');
 
     if (this.pendingOrdersList.length === 0) {
       this.stopRepeatingOrderAlert();
       return;
     }
 
-    // Determine target order details for notification & speech
     const firstOrder = this.pendingOrdersList[0];
     const orderDetailText = formatOrderStatusSpeech(firstOrder, firstOrder?.status || 'รับออเดอร์');
 
-    // Start tab title flashing
     this.startTitleFlash(this.pendingOrdersList.length);
 
-    // Send Chrome System Notification if tab is in background
     if (typeof document !== 'undefined' && document.hidden) {
       this.sendBackgroundNotification(orderDetailText);
     }
@@ -1080,54 +1446,50 @@ class AudioAlertService {
 
     this.isAlertLooping = true;
     this.currentCycleIndex = 0;
+    this.clearRepeatLoopTimers();
 
-    // Play immediately first round
-    this.playOneAlertCycle();
-
-    // Background Audio Chaining:
-    // Chrome does NOT throttle HTMLAudioElement event listeners in background tabs!
-    const scheduleNextBackgroundPlay = () => {
-      if (!this.isAlertLooping || this.pendingOrdersList.length === 0) {
-        return;
+    try {
+      if (!this.backgroundLoopAudio && typeof window !== 'undefined') {
+        this.backgroundLoopAudio = new Audio('/order-alert.mp3');
+        this.backgroundLoopAudio.volume = 1.0;
       }
-
-      // If tab is in background, also re-trigger HTML5 Audio directly
-      try {
-        if (!this.backgroundLoopAudio) {
-          this.backgroundLoopAudio = new Audio('/order-alert.mp3');
-          this.backgroundLoopAudio.volume = 1.0;
-        }
-      } catch {
-        // ignore
-      }
-    };
-
-    // Repeat every 6.0 seconds until stopped
-    if (this.repeatTimer) {
-      clearInterval(this.repeatTimer);
+    } catch {
+      // ignore
     }
 
-    this.repeatTimer = setInterval(() => {
-      if (!this.isAlertLooping || this.pendingOrdersList.length === 0) {
-        this.stopRepeatingOrderAlert();
-        return;
-      }
-      this.playOneAlertCycle();
-      scheduleNextBackgroundPlay();
-    }, 6000);
+    // Play immediately first round (loop self-reschedules cleanly after speech finishes)
+    this.runLoopCycle();
   }
 
   /**
    * Update active pending orders list during looping
    */
   public updateRepeatingOrders(orders: OrderSpeechTarget[]): void {
+    const nextSignature = orders
+      .map((o) => `${o.orderNumber || o.customerName || ''}:${o.items?.length || 0}`)
+      .join('|');
+    const hasNewOrderArrived =
+      this.isAlertLooping &&
+      orders.length > 0 &&
+      nextSignature !== this.lastPendingSignature &&
+      orders.length >= this.pendingOrdersList.length;
+
     this.pendingOrdersList = [...orders];
+    this.lastPendingSignature = nextSignature;
+
     if (this.pendingOrdersList.length === 0) {
       this.stopRepeatingOrderAlert();
-    } else {
-      this.startTitleFlash(this.pendingOrdersList.length);
-      if (!this.isAlertLooping) {
-        this.startRepeatingOrderAlert(orders);
+      return;
+    }
+
+    this.startTitleFlash(this.pendingOrdersList.length);
+    if (!this.isAlertLooping) {
+      this.startRepeatingOrderAlert(orders);
+    } else if (hasNewOrderArrived) {
+      // เลื่อนคิวมาอ่านออเดอร์ใหม่ล่าสุดทันที (หากอยู่ในช่วงเว้นวรรค ให้เริ่มรอบถัดไปเร็วขึ้นโดยไม่ตัดเสียงที่กำลังพูด)
+      this.currentCycleIndex = 0;
+      if (this.repeatCooldownTimer && Date.now() >= this.transferAlertPriorityUntilMs) {
+        this.scheduleNextLoopCycle(350);
       }
     }
   }
@@ -1136,17 +1498,13 @@ class AudioAlertService {
    * Stop repeating alert loop immediately (called when user presses "กดรับออเดอร์")
    */
   public stopRepeatingOrderAlert(): void {
-    if (this.repeatTimer) {
-      clearInterval(this.repeatTimer);
-      this.repeatTimer = null;
-    }
+    this.clearRepeatLoopTimers();
     this.isAlertLooping = false;
     this.pendingOrdersList = [];
+    this.lastPendingSignature = '';
 
-    // Stop Title Flashing
     this.stopTitleFlash();
 
-    // Stop Background audio
     if (this.backgroundLoopAudio) {
       try {
         this.backgroundLoopAudio.pause();
@@ -1156,13 +1514,22 @@ class AudioAlertService {
       }
     }
 
-    // Immediately stop any active speech (unless a transfer payment announcement is currently speaking)
+    // ล้างเฉพาะข้อความวนลูปเดิม ห้ามไปตัดเสียงแจ้งสถานะ ("กำลังทำ" / "เงินเข้าแล้ว" / "รายเมนู") ที่เพิ่งกด
+    this.speechQueue = this.speechQueue.filter((t) => t.source !== 'loop');
+
     if (
       typeof window !== 'undefined' &&
       'speechSynthesis' in window &&
-      Date.now() >= this.transferAlertPriorityUntilMs
+      this.currentSpeechSource === 'loop' &&
+      Date.now() >= this.transferAlertPriorityUntilMs &&
+      Date.now() >= this.protectedSpeechUntilMs
     ) {
       try {
+        this.speechGeneration++;
+        this.clearSpeechRuntimeTimers();
+        this.isSpeakingQueueActive = false;
+        this.currentSpeechSource = null;
+        this.activeUtterances.clear();
         window.speechSynthesis.cancel();
       } catch {
         // ignore
