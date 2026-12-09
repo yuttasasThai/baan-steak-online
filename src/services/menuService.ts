@@ -1294,13 +1294,19 @@ export async function createOrder(data: {
           ? Math.max(0, Number(data.transferAmount ?? data.totalAmount) || 0)
           : undefined;
 
+      const normalizedDeliveryType = data.deliveryType || 'ส่งอาหารที่บ้าน';
+      const safeTableNumber =
+        normalizedDeliveryType === 'มาทานที่ร้าน' && data.tableNumber !== undefined && data.tableNumber !== null
+          ? data.tableNumber
+          : null;
+
       const payload: Record<string, any> = {
         orderNumber,
         customerName: data.customerName.trim(),
         customerPhone: data.customerPhone.trim(),
         address: data.address.trim(),
-        deliveryType: data.deliveryType || 'ส่งอาหารที่บ้าน',
-        tableNumber: data.tableNumber !== undefined ? data.tableNumber : null,
+        deliveryType: normalizedDeliveryType,
+        tableNumber: safeTableNumber,
         gps: data.gps || null,
         latitude: data.gps ? data.gps.lat : null,
         longitude: data.gps ? data.gps.lng : null,
@@ -1890,8 +1896,18 @@ export async function getCustomerRewardsByPhone(rawPhone: string): Promise<{
   }
 }
 
-// Helper: Extract numeric/raw table identifier from an Order
-export function extractOrderTableIdentifier(order: Pick<Order, 'tableNumber' | 'customerName' | 'address'>): string {
+// Helper: Extract numeric/raw table identifier from an Order (returns '' for takeaway/delivery/pickup)
+export function extractOrderTableIdentifier(
+  order: Pick<Order, 'tableNumber' | 'customerName' | 'address' | 'deliveryType'>
+): string {
+  if (
+    order.deliveryType === 'สั่งกลับบ้าน' ||
+    order.deliveryType === 'นัดรับอาหาร' ||
+    order.deliveryType === 'ส่งอาหารที่บ้าน' ||
+    Boolean(order.deliveryType && order.deliveryType.includes('ส่ง'))
+  ) {
+    return '';
+  }
   let rawNum = '';
   if (order.tableNumber !== undefined && order.tableNumber !== null && String(order.tableNumber).trim() !== '') {
     rawNum = String(order.tableNumber).replace(/^โต๊ะ(?:ที่)?\s*/i, '').trim();
@@ -1913,6 +1929,9 @@ export function isOrderHoldingTable(order: Order): boolean {
   if (order.isCancelled || normStatus === 'ยกเลิก' || normStatus === 'เช็คบิล') {
     return false;
   }
+  if (order.deliveryType && order.deliveryType !== 'มาทานที่ร้าน') {
+    return false;
+  }
   // Pre-v2.22 legacy delivered orders older than 12 hours no longer hold a physical table
   if (normStatus === 'ส่งแล้ว') {
     const refIso = order.updatedAt || order.createdAt;
@@ -1922,7 +1941,7 @@ export function isOrderHoldingTable(order: Order): boolean {
     }
   }
   const hasTable = extractOrderTableIdentifier(order) !== '';
-  return hasTable && (order.deliveryType === 'มาทานที่ร้าน' || order.tableNumber !== undefined && order.tableNumber !== null);
+  return hasTable && (order.deliveryType === 'มาทานที่ร้าน' || (order.tableNumber !== undefined && order.tableNumber !== null));
 }
 
 // Reconcile occupied tables with live orders atomically via Transaction so table count is never overwritten
