@@ -139,6 +139,7 @@ export interface ShopSettings {
   lineNotifySendOnCreate?: boolean; // ส่งการแจ้งเตือนทันทีเมื่อมีออเดอร์ใหม่เข้า (ค่าเริ่มต้น true)
   recommendedMenuMode?: 'auto' | 'manual'; // โหมดเมนูแนะนำประจำสัปดาห์: auto = สุ่มขายดี/ใหม่ล่าสุด, manual = ร้านค้าเลือกเอง
   recommendedMenuIds?: string[]; // รายการ ID เมนูแนะนำประจำสัปดาห์ที่ร้านค้ากำหนดเอง
+  newMenuIds?: string[]; // รายการ ID เมนูมาใหม่ที่ร้านค้ายืนยันให้แสดงบนหน้าเว็บ
   defaultPrepTimeMinutes?: number; // เวลาทำอาหารมาตรฐานของร้านต่อออเดอร์ (นาที) ค่าเริ่มต้น 12
   promptPayNumber?: string; // หมายเลขพร้อมเพย์สำหรับรับโอนเงิน
   bankName?: string; // ชื่อธนาคารสำหรับโอนเงิน
