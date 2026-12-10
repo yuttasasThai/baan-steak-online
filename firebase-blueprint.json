@@ -118,6 +118,7 @@
         "lineNotifySendOnCreate": { "type": "boolean" },
         "recommendedMenuMode": { "type": "string", "maxLength": 20 },
         "recommendedMenuIds": { "type": "array" },
+        "newMenuIds": { "type": "array" },
         "defaultPrepTimeMinutes": { "type": "number" },
         "promptPayNumber": { "type": "string", "maxLength": 40 },
         "bankName": { "type": "string", "maxLength": 80 },
