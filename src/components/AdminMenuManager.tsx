@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   Camera,
+  Check,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -80,7 +81,11 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
   const [isCleaningMockDrinks, setIsCleaningMockDrinks] = useState(false);
   const [isRecommendedExpanded, setIsRecommendedExpanded] = useState(true);
+  const [showcaseTargetType, setShowcaseTargetType] = useState<'recommended' | 'new'>('recommended');
   const [selectedAddRecId, setSelectedAddRecId] = useState('');
+  const [stagedShowcaseItems, setStagedShowcaseItems] = useState<
+    Array<{ menuId: string; tag: 'recommended' | 'new' }>
+  >([]);
   const [isSavingRecommended, setIsSavingRecommended] = useState(false);
 
   // Link Generator Modal state
@@ -213,78 +218,238 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
     return out;
   }, [sortedMenus, orders]);
 
-  const activeRecommendedMenus = React.useMemo(() => {
-    if (isManualRecommended) {
-      const byId = new Map(sortedMenus.map((m) => [m.id, m]));
-      return (settings?.recommendedMenuIds || [])
-        .map((id) => byId.get(id))
-        .filter((m): m is MenuItem => Boolean(m));
-    }
-    return autoRecommendedMenus;
-  }, [isManualRecommended, settings?.recommendedMenuIds, sortedMenus, autoRecommendedMenus]);
-
-  const activeRecommendedIdSet = React.useMemo(
-    () => new Set(activeRecommendedMenus.map((m) => m.id)),
-    [activeRecommendedMenus]
+  const manualRecommendedIds = React.useMemo(
+    () => (Array.isArray(settings?.recommendedMenuIds) ? settings.recommendedMenuIds : []),
+    [settings?.recommendedMenuIds]
+  );
+  const manualNewIds = React.useMemo(
+    () => (Array.isArray(settings?.newMenuIds) ? settings.newMenuIds : []),
+    [settings?.newMenuIds]
   );
 
-  const availableToRecommend = sortedMenus.filter((m) => !activeRecommendedIdSet.has(m.id));
+  const confirmedRecommendedMenus = React.useMemo(() => {
+    const byId = new Map(sortedMenus.map((m) => [m.id, m]));
+    return manualRecommendedIds
+      .map((id) => byId.get(id))
+      .filter((m): m is MenuItem => Boolean(m));
+  }, [manualRecommendedIds, sortedMenus]);
 
-  const saveRecommendedList = async (nextIds: string[], nextMode: 'manual' | 'auto' = 'manual') => {
+  const confirmedNewMenus = React.useMemo(() => {
+    const byId = new Map(sortedMenus.map((m) => [m.id, m]));
+    return manualNewIds
+      .map((id) => byId.get(id))
+      .filter((m): m is MenuItem => Boolean(m));
+  }, [manualNewIds, sortedMenus]);
+
+  const manualRecommendedIdSet = React.useMemo(
+    () => new Set(manualRecommendedIds),
+    [manualRecommendedIds]
+  );
+  const manualNewIdSet = React.useMemo(() => new Set(manualNewIds), [manualNewIds]);
+
+  const activeRecommendedMenus = isManualRecommended
+    ? confirmedRecommendedMenus
+    : autoRecommendedMenus;
+
+  const stagedIdForCurrentTargetSet = React.useMemo(
+    () =>
+      new Set(
+        stagedShowcaseItems
+          .filter((it) => it.tag === showcaseTargetType)
+          .map((it) => it.menuId)
+      ),
+    [stagedShowcaseItems, showcaseTargetType]
+  );
+
+  const availableToRecommend = sortedMenus.filter((m) =>
+    showcaseTargetType === 'recommended'
+      ? !manualRecommendedIdSet.has(m.id)
+      : !manualNewIdSet.has(m.id)
+  );
+
+  const saveShowcaseSettings = async (
+    nextRecommendedIds: string[],
+    nextNewIds: string[],
+    nextMode: 'manual' | 'auto' = 'manual'
+  ) => {
     try {
       setIsSavingRecommended(true);
       await updateShopSettings({
         recommendedMenuMode: nextMode,
-        recommendedMenuIds: nextIds,
+        recommendedMenuIds: nextRecommendedIds,
+        newMenuIds: nextNewIds,
       });
     } catch (err) {
-      console.error('Update recommended menus error:', err);
-      onNotify('ไม่สามารถบันทึกเมนูแนะนำประจำสัปดาห์ได้', 'error');
+      console.error('Update showcase menus error:', err);
+      onNotify('ไม่สามารถบันทึกเมนูแนะนำ/เมนูมาใหม่ได้', 'error');
+      throw err;
     } finally {
       setIsSavingRecommended(false);
     }
   };
 
-  const handleAddRecommended = async (menuId: string) => {
+  const handleStageMenu = (menuId: string, tag: 'recommended' | 'new') => {
     if (!menuId) return;
-    const baseIds = isManualRecommended
-      ? activeRecommendedMenus.map((m) => m.id)
-      : activeRecommendedMenus.map((m) => m.id);
-    if (baseIds.includes(menuId)) {
-      onNotify('เมนูนี้อยู่ในรายการแนะนำอยู่แล้ว', 'info');
+    const existsInPublished =
+      tag === 'recommended' ? manualRecommendedIdSet.has(menuId) : manualNewIdSet.has(menuId);
+    if (existsInPublished) {
+      onNotify(
+        tag === 'recommended'
+          ? 'เมนูนี้อยู่ในรายการแนะนำบนหน้าเว็บแล้ว'
+          : 'เมนูนี้อยู่ในรายการเมนูมาใหม่บนหน้าเว็บแล้ว',
+        'info'
+      );
       return;
     }
-    const menuName = menus.find((m) => m.id === menuId)?.name || 'เมนู';
-    await saveRecommendedList([...baseIds, menuId], 'manual');
+    setStagedShowcaseItems((prev) => {
+      const idx = prev.findIndex((it) => it.menuId === menuId && it.tag === tag);
+      if (idx >= 0) {
+        return prev.filter((_, i) => i !== idx);
+      }
+      return [...prev, { menuId, tag }];
+    });
+  };
+
+  const handleConfirmPublishShowcase = async () => {
+    const combinedQueue = [...stagedShowcaseItems];
+    if (selectedAddRecId) {
+      const alreadyQueued = combinedQueue.some(
+        (it) => it.menuId === selectedAddRecId && it.tag === showcaseTargetType
+      );
+      if (!alreadyQueued) {
+        combinedQueue.push({ menuId: selectedAddRecId, tag: showcaseTargetType });
+      }
+    }
+
+    if (combinedQueue.length === 0) {
+      onNotify('กรุณาเลือกเมนูที่ต้องการเพิ่มเป็นเมนูแนะนำหรือเมนูมาใหม่ก่อนกดยืนยัน', 'info');
+      return;
+    }
+
+    const nextRec = [...manualRecommendedIds];
+    const nextNew = [...manualNewIds];
+    let addedRecCount = 0;
+    let addedNewCount = 0;
+
+    for (const entry of combinedQueue) {
+      if (entry.tag === 'recommended') {
+        if (!nextRec.includes(entry.menuId)) {
+          nextRec.push(entry.menuId);
+          addedRecCount++;
+        }
+      } else {
+        if (!nextNew.includes(entry.menuId)) {
+          nextNew.push(entry.menuId);
+          addedNewCount++;
+        }
+      }
+    }
+
+    await saveShowcaseSettings(nextRec, nextNew, 'manual');
+    setStagedShowcaseItems([]);
     setSelectedAddRecId('');
-    onNotify(`⭐ เพิ่ม "${menuName}" เข้าเมนูแนะนำประจำสัปดาห์แล้ว`, 'success');
+
+    const parts: string[] = [];
+    if (addedRecCount > 0) parts.push(`เมนูแนะนำ ${addedRecCount} รายการ`);
+    if (addedNewCount > 0) parts.push(`เมนูมาใหม่ ${addedNewCount} รายการ`);
+    onNotify(
+      parts.length > 0
+        ? `✅ ยืนยันเพิ่ม ${parts.join(' และ ')} ลงหน้าเว็บลูกค้าเรียบร้อยแล้ว`
+        : '✅ อัปเดตรายการแนะนำและเมนูมาใหม่ลงหน้าเว็บแล้ว',
+      'success'
+    );
   };
 
-  const handleRemoveRecommended = async (menuId: string) => {
-    const baseIds = activeRecommendedMenus.map((m) => m.id);
-    const nextIds = baseIds.filter((id) => id !== menuId);
+  const handleToggleShowcaseMenu = async (
+    menuId: string,
+    tag: 'recommended' | 'new'
+  ) => {
     const menuName = menus.find((m) => m.id === menuId)?.name || 'เมนู';
-    await saveRecommendedList(nextIds, 'manual');
-    onNotify(`ลบ "${menuName}" ออกจากเมนูแนะนำประจำสัปดาห์แล้ว`, 'info');
+    if (tag === 'recommended') {
+      const isAlready = manualRecommendedIdSet.has(menuId);
+      const nextRec = isAlready
+        ? manualRecommendedIds.filter((id) => id !== menuId)
+        : [...manualRecommendedIds, menuId];
+      await saveShowcaseSettings(nextRec, manualNewIds, 'manual');
+      onNotify(
+        isAlready
+          ? `นำ "${menuName}" ออกจากเมนูแนะนำหน้าเว็บแล้ว`
+          : `✅ ยืนยันเพิ่ม "${menuName}" เป็น ⭐ เมนูแนะนำ ลงหน้าเว็บแล้ว`,
+        isAlready ? 'info' : 'success'
+      );
+    } else {
+      const isAlready = manualNewIdSet.has(menuId);
+      const nextNew = isAlready
+        ? manualNewIds.filter((id) => id !== menuId)
+        : [...manualNewIds, menuId];
+      await saveShowcaseSettings(manualRecommendedIds, nextNew, 'manual');
+      onNotify(
+        isAlready
+          ? `นำ "${menuName}" ออกจากเมนูมาใหม่หน้าเว็บแล้ว`
+          : `✅ ยืนยันเพิ่ม "${menuName}" เป็น ✨ เมนูมาใหม่ ลงหน้าเว็บแล้ว`,
+        isAlready ? 'info' : 'success'
+      );
+    }
   };
 
-  const handleMoveRecommended = async (index: number, direction: 'up' | 'down') => {
-    const ids = activeRecommendedMenus.map((m) => m.id);
+  const handleRemoveRecommended = async (menuId: string, tag: 'recommended' | 'new' = 'recommended') => {
+    const menuName = menus.find((m) => m.id === menuId)?.name || 'เมนู';
+    if (tag === 'recommended') {
+      const nextRec = manualRecommendedIds.filter((id) => id !== menuId);
+      await saveShowcaseSettings(nextRec, manualNewIds, 'manual');
+      onNotify(`ลบ "${menuName}" ออกจากเมนูแนะนำแล้ว`, 'info');
+    } else {
+      const nextNew = manualNewIds.filter((id) => id !== menuId);
+      await saveShowcaseSettings(manualRecommendedIds, nextNew, 'manual');
+      onNotify(`ลบ "${menuName}" ออกจากเมนูมาใหม่แล้ว`, 'info');
+    }
+  };
+
+  const handleSwitchShowcaseTag = async (menuId: string, fromTag: 'recommended' | 'new') => {
+    const menuName = menus.find((m) => m.id === menuId)?.name || 'เมนู';
+    if (fromTag === 'recommended') {
+      const nextRec = manualRecommendedIds.filter((id) => id !== menuId);
+      const nextNew = manualNewIds.includes(menuId) ? manualNewIds : [...manualNewIds, menuId];
+      await saveShowcaseSettings(nextRec, nextNew, 'manual');
+      onNotify(`ย้าย "${menuName}" ไปแสดงเป็น ✨ เมนูมาใหม่ บนหน้าเว็บแล้ว`, 'success');
+    } else {
+      const nextNew = manualNewIds.filter((id) => id !== menuId);
+      const nextRec = manualRecommendedIds.includes(menuId)
+        ? manualRecommendedIds
+        : [...manualRecommendedIds, menuId];
+      await saveShowcaseSettings(nextRec, nextNew, 'manual');
+      onNotify(`ย้าย "${menuName}" ไปแสดงเป็น ⭐ เมนูแนะนำ บนหน้าเว็บแล้ว`, 'success');
+    }
+  };
+
+  const handleMoveRecommended = async (
+    index: number,
+    direction: 'up' | 'down',
+    tag: 'recommended' | 'new' = 'recommended'
+  ) => {
+    const source = tag === 'recommended' ? [...manualRecommendedIds] : [...manualNewIds];
     const targetIdx = direction === 'up' ? index - 1 : index + 1;
-    if (targetIdx < 0 || targetIdx >= ids.length) return;
-    const next = [...ids];
-    [next[index], next[targetIdx]] = [next[targetIdx], next[index]];
-    await saveRecommendedList(next, 'manual');
+    if (targetIdx < 0 || targetIdx >= source.length) return;
+    [source[index], source[targetIdx]] = [source[targetIdx], source[index]];
+    if (tag === 'recommended') {
+      await saveShowcaseSettings(source, manualNewIds, 'manual');
+    } else {
+      await saveShowcaseSettings(manualRecommendedIds, source, 'manual');
+    }
   };
 
   const handleResetAutoRecommended = async () => {
-    await saveRecommendedList([], 'auto');
+    setStagedShowcaseItems([]);
+    setSelectedAddRecId('');
+    await saveShowcaseSettings([], [], 'auto');
     onNotify('🔄 กลับไปใช้ระบบแนะนำเมนูขายดี/ใหม่ล่าสุดอัตโนมัติแล้ว', 'success');
   };
 
   const handleClearAllRecommended = async () => {
-    await saveRecommendedList([], 'manual');
-    onNotify('ซ่อน/ล้างรายการเมนูแนะนำประจำสัปดาห์แล้ว (สามารถเพิ่มใหม่ได้ทุกเมื่อ)', 'info');
+    setStagedShowcaseItems([]);
+    setSelectedAddRecId('');
+    await saveShowcaseSettings([], [], 'manual');
+    onNotify('ซ่อน/ล้างรายการเมนูแนะนำและเมนูมาใหม่หน้าเว็บแล้ว', 'info');
   };
 
   const trackedStockMenus = sortedMenus.filter((m) => Boolean(m.trackStock));
@@ -520,13 +685,31 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
     }
   };
 
-  const handleFormSubmit = async (data: Omit<MenuItem, 'id'>) => {
+  const handleFormSubmit = async (
+    data: Omit<MenuItem, 'id'>,
+    showcaseFlags?: { isRecommended: boolean; isNewMenu: boolean }
+  ) => {
+    let targetMenuId = editingItem?.id || '';
     if (editingItem) {
       await updateMenuItem(editingItem.id, data);
       onNotify(`แก้ไขเมนู "${data.name}" เรียบร้อย`, 'success');
     } else {
-      await addMenuItem(data);
+      targetMenuId = await addMenuItem(data);
       onNotify(`เพิ่มเมนูใหม่ "${data.name}" เรียบร้อย`, 'success');
+    }
+
+    if (targetMenuId && showcaseFlags) {
+      const prevRec = manualRecommendedIdSet.has(targetMenuId);
+      const prevNew = manualNewIdSet.has(targetMenuId);
+      if (showcaseFlags.isRecommended !== prevRec || showcaseFlags.isNewMenu !== prevNew) {
+        const nextRec = showcaseFlags.isRecommended
+          ? Array.from(new Set([...manualRecommendedIds, targetMenuId]))
+          : manualRecommendedIds.filter((id) => id !== targetMenuId);
+        const nextNew = showcaseFlags.isNewMenu
+          ? Array.from(new Set([...manualNewIds, targetMenuId]))
+          : manualNewIds.filter((id) => id !== targetMenuId);
+        await saveShowcaseSettings(nextRec, nextNew, 'manual');
+      }
     }
   };
 
@@ -712,8 +895,8 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
         </div>
       )}
 
-      {/* Weekly Recommended Menus Manager (ร้านค้าเพิ่ม/ลบ/จัดลำดับได้เอง) */}
-      <div className="bg-gradient-to-br from-amber-50/90 via-white to-rose-50/70 rounded-2xl border-2 border-amber-200/90 shadow-xs overflow-hidden">
+      {/* Weekly Recommended & New Menus Manager (เลือก + กดยืนยันเพิ่มลงหน้าเว็บได้เอง) */}
+      <div className="bg-gradient-to-br from-amber-50/90 via-white to-emerald-50/50 rounded-2xl border-2 border-amber-200/90 shadow-xs overflow-hidden">
         <div className="p-4 flex items-center justify-between gap-3">
           <button
             type="button"
@@ -726,7 +909,7 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="text-sm sm:text-base font-black text-stone-900">
-                  ⭐ เมนูแนะนำประจำสัปดาห์ (แสดงหน้าลูกค้า)
+                  ⭐ เมนูแนะนำ & ✨ เมนูมาใหม่ (แสดงหน้าเว็บลูกค้า)
                 </h3>
                 <span
                   className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
@@ -736,12 +919,12 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
                   }`}
                 >
                   {isManualRecommended
-                    ? `ร้านค้ากำหนดเอง (${activeRecommendedMenus.length} รายการ)`
-                    : `เลือกอัตโนมัติ (${activeRecommendedMenus.length} รายการ)`}
+                    ? `แนะนำ ${confirmedRecommendedMenus.length} • มาใหม่ ${confirmedNewMenus.length}`
+                    : `โหมดอัตโนมัติ (${autoRecommendedMenus.length} รายการ)`}
                 </span>
               </div>
               <p className="text-[11px] text-stone-600 mt-0.5">
-                ทางร้านสามารถ เพิ่ม/ลบ หรือเลื่อนลำดับเมนูที่จะโชว์ในแถบสไลเดอร์หน้าแรกของลูกค้าได้เองทันที
+                เลือกเมนูที่ต้องการตั้งเป็น <strong>เมนูแนะนำ</strong> หรือ <strong>เมนูมาใหม่</strong> แล้วกดปุ่ม <strong>"ยืนยันเพิ่มลงหน้าเว็บ"</strong> เพื่ออัปเดตให้ลูกค้าเห็นทันที
               </p>
             </div>
           </button>
@@ -750,27 +933,92 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
             type="button"
             onClick={() => setIsRecommendedExpanded(!isRecommendedExpanded)}
             className="p-2 rounded-xl bg-white border border-stone-200 text-stone-600 hover:bg-stone-50 shrink-0 cursor-pointer"
-            aria-label="พับ/กางส่วนจัดการเมนูแนะนำ"
+            aria-label="พับ/กางส่วนจัดการเมนูแนะนำและเมนูมาใหม่"
           >
             {isRecommendedExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
           </button>
         </div>
 
         {isRecommendedExpanded && (
-          <div className="px-4 pb-4 pt-1 border-t border-amber-200/60 space-y-3">
-            {/* Add Menu Dropdown + Mode Controls */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2">
-              <div className="flex-1 flex items-center gap-2">
+          <div className="px-4 pb-4 pt-2 border-t border-amber-200/60 space-y-3">
+            {/* Step 1: Select Showcase Type (เมนูแนะนำ / เมนูมาใหม่) */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-stone-100 rounded-xl border border-stone-200 sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowcaseTargetType('recommended');
+                    setSelectedAddRecId('');
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                    showcaseTargetType === 'recommended'
+                      ? 'bg-amber-500 text-white shadow-xs'
+                      : 'text-stone-600 hover:bg-white'
+                  }`}
+                >
+                  <Star className="w-3.5 h-3.5 fill-current" />
+                  <span>⭐ เพิ่มเข้า "เมนูแนะนำ"</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowcaseTargetType('new');
+                    setSelectedAddRecId('');
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                    showcaseTargetType === 'new'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-stone-600 hover:bg-white'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>✨ เพิ่มเข้า "เมนูมาใหม่"</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                {isManualRecommended && (
+                  <button
+                    type="button"
+                    disabled={isSavingRecommended}
+                    onClick={handleResetAutoRecommended}
+                    className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-xs rounded-xl flex items-center gap-1 cursor-pointer transition"
+                    title="ให้ระบบเลือกเมนูขายดี/ใหม่ล่าสุดให้อัตโนมัติ"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>กลับไปใช้อัตโนมัติ</span>
+                  </button>
+                )}
+                {(confirmedRecommendedMenus.length > 0 || confirmedNewMenus.length > 0) && (
+                  <button
+                    type="button"
+                    disabled={isSavingRecommended}
+                    onClick={handleClearAllRecommended}
+                    className="px-3 py-1.5 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-bold text-xs rounded-xl flex items-center gap-1 cursor-pointer transition"
+                    title="ล้างรายการเมนูแนะนำและเมนูมาใหม่ทั้งหมด"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>ล้างหน้าเว็บ</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Step 2: Dropdown Picker + Queue + Explicit Confirm Button */}
+            <div className="bg-white rounded-2xl p-3 border border-amber-200/90 space-y-2.5 shadow-2xs">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                 <select
                   value={selectedAddRecId}
                   onChange={(e) => setSelectedAddRecId(e.target.value)}
                   disabled={isSavingRecommended || availableToRecommend.length === 0}
-                  className="flex-1 px-3 py-2 bg-white border border-stone-300 rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-red-500"
+                  className="flex-1 px-3 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-red-500"
                 >
                   <option value="">
                     {availableToRecommend.length > 0
-                      ? '-- เลือกเมนูที่ต้องการเพิ่มเข้าเมนูแนะนำ --'
-                      : 'เลือกครบทุกเมนูแล้ว'}
+                      ? showcaseTargetType === 'recommended'
+                        ? '-- เลือกเมนูสำหรับ "⭐ เมนูแนะนำ" --'
+                        : '-- เลือกเมนูสำหรับ "✨ เมนูมาใหม่" --'
+                      : 'เพิ่มครบทุกเมนูแล้ว'}
                   </option>
                   {availableToRecommend.map((m) => (
                     <option key={m.id} value={m.id}>
@@ -778,117 +1026,316 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
                     </option>
                   ))}
                 </select>
-                <button
-                  type="button"
-                  disabled={!selectedAddRecId || isSavingRecommended}
-                  onClick={() => handleAddRecommended(selectedAddRecId)}
-                  className="px-3.5 py-2 bg-red-600 hover:bg-red-700 disabled:bg-stone-300 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs transition"
-                >
-                  {isSavingRecommended ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Plus className="w-3.5 h-3.5 stroke-[3]" />
-                  )}
-                  <span>เพิ่มแนะนำ</span>
-                </button>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={!selectedAddRecId || isSavingRecommended}
+                    onClick={() => {
+                      if (selectedAddRecId) {
+                        handleStageMenu(selectedAddRecId, showcaseTargetType);
+                        setSelectedAddRecId('');
+                      }
+                    }}
+                    className="px-3 py-2.5 bg-stone-100 hover:bg-stone-200 disabled:opacity-40 text-stone-800 border border-stone-300 font-bold text-xs rounded-xl flex items-center gap-1 cursor-pointer transition"
+                    title="เพิ่มเข้าคิวเพื่อเลือกต่อหลายเมนูพร้อมกัน"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>เลือกเพิ่มอีก</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={
+                      isSavingRecommended || (!selectedAddRecId && stagedShowcaseItems.length === 0)
+                    }
+                    onClick={handleConfirmPublishShowcase}
+                    className={`px-4 py-2.5 font-black text-xs rounded-xl flex items-center justify-center gap-1.5 shrink-0 cursor-pointer shadow-sm transition active:scale-95 disabled:bg-stone-300 disabled:cursor-not-allowed text-white ${
+                      showcaseTargetType === 'new' && !stagedShowcaseItems.some((s) => s.tag === 'recommended')
+                        ? 'bg-emerald-600 hover:bg-emerald-700'
+                        : 'bg-red-600 hover:bg-red-700'
+                    }`}
+                  >
+                    {isSavingRecommended ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Check className="w-4 h-4 stroke-[3]" />
+                    )}
+                    <span>
+                      ยืนยันเพิ่มลงหน้าเว็บ
+                      {(() => {
+                        const extra =
+                          selectedAddRecId &&
+                          !stagedShowcaseItems.some(
+                            (it) => it.menuId === selectedAddRecId && it.tag === showcaseTargetType
+                          )
+                            ? 1
+                            : 0;
+                        const totalCount = stagedShowcaseItems.length + extra;
+                        return totalCount > 0 ? ` (${totalCount})` : '';
+                      })()}
+                    </span>
+                  </button>
+                </div>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                {isManualRecommended && (
+              {/* Multi-select Quick Menu Chips */}
+              {availableToRecommend.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-stone-500">
+                    หรือแตะเลือกหลายเมนูพร้อมกันด้านล่าง แล้วกดปุ่ม "ยืนยันเพิ่มลงหน้าเว็บ" ครั้งเดียว:
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
+                    {availableToRecommend.map((m) => {
+                      const isStaged = stagedIdForCurrentTargetSet.has(m.id);
+                      return (
+                        <button
+                          key={`chip_${showcaseTargetType}_${m.id}`}
+                          type="button"
+                          onClick={() => handleStageMenu(m.id, showcaseTargetType)}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition flex items-center gap-1 cursor-pointer ${
+                            isStaged
+                              ? showcaseTargetType === 'new'
+                                ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs'
+                                : 'bg-amber-500 text-white border-amber-600 shadow-2xs'
+                              : 'bg-stone-50 hover:bg-stone-100 text-stone-700 border-stone-200'
+                          }`}
+                        >
+                          {isStaged ? (
+                            <Check className="w-3 h-3 stroke-[3]" />
+                          ) : (
+                            <Plus className="w-3 h-3 text-stone-400" />
+                          )}
+                          <span>{m.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Staged Queue Summary Bar */}
+              {stagedShowcaseItems.length > 0 && (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-black text-amber-950">
+                      รอยืนยันเพิ่มลงหน้าเว็บ ({stagedShowcaseItems.length}):
+                    </span>
+                    {stagedShowcaseItems.map((entry) => {
+                      const menuObj = menus.find((m) => m.id === entry.menuId);
+                      if (!menuObj) return null;
+                      return (
+                        <span
+                          key={`staged_${entry.tag}_${entry.menuId}`}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                            entry.tag === 'new'
+                              ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                              : 'bg-amber-100 text-amber-950 border-amber-300'
+                          }`}
+                        >
+                          <span>
+                            {entry.tag === 'new' ? '✨ มาใหม่:' : '⭐ แนะนำ:'} {menuObj.name}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleStageMenu(entry.menuId, entry.tag)}
+                            className="ml-0.5 text-stone-500 hover:text-rose-600 font-black cursor-pointer"
+                            title="เอาออกจากคิว"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
                   <button
                     type="button"
-                    disabled={isSavingRecommended}
-                    onClick={handleResetAutoRecommended}
-                    className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-xs rounded-xl flex items-center gap-1 cursor-pointer transition"
-                    title="ให้ระบบเลือกเมนูขายดี/ใหม่ล่าสุดให้อัตโนมัติ"
+                    onClick={() => setStagedShowcaseItems([])}
+                    className="text-[11px] font-bold text-stone-500 hover:text-rose-600 underline shrink-0 self-end sm:self-center cursor-pointer"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>ใช้อัตโนมัติ</span>
+                    ล้างคิว
                   </button>
-                )}
-                {activeRecommendedMenus.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={isSavingRecommended}
-                    onClick={handleClearAllRecommended}
-                    className="px-3 py-2 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-bold text-xs rounded-xl flex items-center gap-1 cursor-pointer transition"
-                    title="ลบทุกรายการออกจากแถบเมนูแนะนำ"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>ล้างรายการ</span>
-                  </button>
-                )}
-              </div>
+                </div>
+              )}
             </div>
 
-            {/* Active Recommended List */}
-            {activeRecommendedMenus.length === 0 ? (
-              <div className="bg-white/80 rounded-xl p-4 border border-dashed border-stone-300 text-center text-xs text-stone-500">
-                ยังไม่มีรายการในแถบเมนูแนะนำ (แถบแนะนำบนหน้าลูกค้าจะถูกซ่อนอยู่จนกว่าจะเพิ่มเมนู หรือกด "ใช้อัตโนมัติ")
+            {/* Auto Mode Info Notice */}
+            {!isManualRecommended && (
+              <div className="bg-emerald-50/90 rounded-xl px-3.5 py-2.5 border border-emerald-200 text-[11px] text-emerald-900 flex items-center justify-between gap-2 flex-wrap">
+                <span>
+                  🤖 <strong>ขณะนี้หน้าเว็บใช้โหมดอัตโนมัติ</strong> (เลือกจากเมนูขายดีและใหม่ล่าสุดให้เอง) — หากต้องการกำหนดเอง ให้เลือกเมนูด้านบนแล้วกด <strong>"ยืนยันเพิ่มลงหน้าเว็บ"</strong> ได้เลย
+                </span>
               </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {activeRecommendedMenus.map((rec, rIdx) => (
-                  <div
-                    key={`rec_mgr_${rec.id}`}
-                    className="flex items-center justify-between gap-2 bg-white rounded-xl p-2 border border-amber-200 shadow-2xs"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-5 h-5 rounded-full bg-amber-500 text-white text-[10px] font-black flex items-center justify-center shrink-0">
-                        {rIdx + 1}
-                      </span>
-                      <img
-                        src={normalizeMenuImageUrl(rec.imageUrl, rec.name)}
-                        alt={rec.name}
-                        className="w-10 h-10 rounded-lg object-cover border border-stone-200 shrink-0"
-                        onError={(e) => {
-                          (e.currentTarget as HTMLImageElement).src = normalizeMenuImageUrl('', rec.name);
-                        }}
-                      />
-                      <div className="min-w-0">
-                        <div className="font-bold text-xs text-stone-900 truncate">{rec.name}</div>
-                        <div className="text-[11px] text-stone-500 flex items-center gap-1.5">
-                          <span className="font-black text-red-600">{rec.price} บ.</span>
-                          <span>• {rec.category}</span>
-                          {!rec.isPublished && (
-                            <span className="text-rose-600 font-bold">(ซ่อนอยู่)</span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
+            )}
 
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        disabled={rIdx === 0 || isSavingRecommended}
-                        onClick={() => handleMoveRecommended(rIdx, 'up')}
-                        className="p-1 text-stone-400 hover:text-stone-800 disabled:opacity-25 rounded-lg hover:bg-stone-100 cursor-pointer"
-                        title="เลื่อนขึ้น"
-                      >
-                        <ArrowUp className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={rIdx === activeRecommendedMenus.length - 1 || isSavingRecommended}
-                        onClick={() => handleMoveRecommended(rIdx, 'down')}
-                        className="p-1 text-stone-400 hover:text-stone-800 disabled:opacity-25 rounded-lg hover:bg-stone-100 cursor-pointer"
-                        title="เลื่อนลง"
-                      >
-                        <ArrowDown className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isSavingRecommended}
-                        onClick={() => handleRemoveRecommended(rec.id)}
-                        className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                        title="ลบออกจากเมนูแนะนำ"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        <span>ลบ</span>
-                      </button>
-                    </div>
+            {/* Published Lists Split: เมนูแนะนำ & เมนูมาใหม่ */}
+            {isManualRecommended && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {/* 1) เมนูแนะนำ */}
+                <div className="bg-white/90 rounded-xl p-3 border border-amber-200 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-amber-950 flex items-center gap-1.5">
+                      <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-600" />
+                      <span>⭐ เมนูแนะนำบนหน้าเว็บ ({confirmedRecommendedMenus.length})</span>
+                    </span>
                   </div>
-                ))}
+                  {confirmedRecommendedMenus.length === 0 ? (
+                    <div className="p-3 rounded-lg border border-dashed border-stone-300 text-center text-[11px] text-stone-500">
+                      ยังไม่มีรายการในหมวด "⭐ เมนูแนะนำ"
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {confirmedRecommendedMenus.map((rec, rIdx) => (
+                        <div
+                          key={`rec_mgr_${rec.id}`}
+                          className="flex items-center justify-between gap-2 bg-amber-50/40 rounded-xl p-2 border border-amber-200"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-5 h-5 rounded-full bg-amber-500 text-white text-[10px] font-black flex items-center justify-center shrink-0">
+                              {rIdx + 1}
+                            </span>
+                            <img
+                              src={normalizeMenuImageUrl(rec.imageUrl, rec.name)}
+                              alt={rec.name}
+                              className="w-9 h-9 rounded-lg object-cover border border-stone-200 shrink-0"
+                              onError={(e) => {
+                                (e.currentTarget as HTMLImageElement).src = normalizeMenuImageUrl('', rec.name);
+                              }}
+                            />
+                            <div className="min-w-0">
+                              <div className="font-bold text-xs text-stone-900 truncate">{rec.name}</div>
+                              <div className="text-[11px] text-stone-500">
+                                <span className="font-black text-red-600">{rec.price} บ.</span> • {rec.category}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={rIdx === 0 || isSavingRecommended}
+                              onClick={() => handleMoveRecommended(rIdx, 'up', 'recommended')}
+                              className="p-1 text-stone-400 hover:text-stone-800 disabled:opacity-25 rounded-lg hover:bg-white cursor-pointer"
+                              title="เลื่อนขึ้น"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={rIdx === confirmedRecommendedMenus.length - 1 || isSavingRecommended}
+                              onClick={() => handleMoveRecommended(rIdx, 'down', 'recommended')}
+                              className="p-1 text-stone-400 hover:text-stone-800 disabled:opacity-25 rounded-lg hover:bg-white cursor-pointer"
+                              title="เลื่อนลง"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSavingRecommended}
+                              onClick={() => handleSwitchShowcaseTag(rec.id, 'recommended')}
+                              className="px-1.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-[10px] font-bold cursor-pointer"
+                              title="ย้ายไปเป็นเมนูมาใหม่"
+                            >
+                              → มาใหม่
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSavingRecommended}
+                              onClick={() => handleRemoveRecommended(rec.id, 'recommended')}
+                              className="p-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg cursor-pointer"
+                              title="ลบออกจากเมนูแนะนำ"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* 2) เมนูมาใหม่ */}
+                <div className="bg-white/90 rounded-xl p-3 border border-emerald-200 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-emerald-950 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>✨ เมนูมาใหม่บนหน้าเว็บ ({confirmedNewMenus.length})</span>
+                    </span>
+                  </div>
+                  {confirmedNewMenus.length === 0 ? (
+                    <div className="p-3 rounded-lg border border-dashed border-stone-300 text-center text-[11px] text-stone-500">
+                      ยังไม่มีรายการในหมวด "✨ เมนูมาใหม่"
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {confirmedNewMenus.map((itemNew, nIdx) => (
+                        <div
+                          key={`new_mgr_${itemNew.id}`}
+                          className="flex items-center justify-between gap-2 bg-emerald-50/40 rounded-xl p-2 border border-emerald-200"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[10px] font-black flex items-center justify-center shrink-0">
+                              {nIdx + 1}
+                            </span>
+                            <img
+                              src={normalizeMenuImageUrl(itemNew.imageUrl, itemNew.name)}
+                              alt={itemNew.name}
+                              className="w-9 h-9 rounded-lg object-cover border border-stone-200 shrink-0"
+                              onError={(e) => {
+                                (e.currentTarget as HTMLImageElement).src = normalizeMenuImageUrl('', itemNew.name);
+                              }}
+                            />
+                            <div className="min-w-0">
+                              <div className="font-bold text-xs text-stone-900 truncate">{itemNew.name}</div>
+                              <div className="text-[11px] text-stone-500">
+                                <span className="font-black text-red-600">{itemNew.price} บ.</span> • {itemNew.category}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={nIdx === 0 || isSavingRecommended}
+                              onClick={() => handleMoveRecommended(nIdx, 'up', 'new')}
+                              className="p-1 text-stone-400 hover:text-stone-800 disabled:opacity-25 rounded-lg hover:bg-white cursor-pointer"
+                              title="เลื่อนขึ้น"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={nIdx === confirmedNewMenus.length - 1 || isSavingRecommended}
+                              onClick={() => handleMoveRecommended(nIdx, 'down', 'new')}
+                              className="p-1 text-stone-400 hover:text-stone-800 disabled:opacity-25 rounded-lg hover:bg-white cursor-pointer"
+                              title="เลื่อนลง"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSavingRecommended}
+                              onClick={() => handleSwitchShowcaseTag(itemNew.id, 'new')}
+                              className="px-1.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-lg text-[10px] font-bold cursor-pointer"
+                              title="ย้ายไปเป็นเมนูแนะนำ"
+                            >
+                              → แนะนำ
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSavingRecommended}
+                              onClick={() => handleRemoveRecommended(itemNew.id, 'new')}
+                              className="p-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg cursor-pointer"
+                              title="ลบออกจากเมนูมาใหม่"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -1208,30 +1655,49 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
                     <button
                       type="button"
                       disabled={isSavingRecommended}
-                      onClick={() =>
-                        activeRecommendedIdSet.has(item.id)
-                          ? handleRemoveRecommended(item.id)
-                          : handleAddRecommended(item.id)
-                      }
-                      className={`py-1.5 px-2.5 rounded-xl font-bold border flex items-center gap-1 transition cursor-pointer shrink-0 ${
-                        activeRecommendedIdSet.has(item.id)
+                      onClick={() => handleToggleShowcaseMenu(item.id, 'recommended')}
+                      className={`py-1.5 px-2 rounded-xl font-bold border flex items-center gap-1 transition cursor-pointer shrink-0 ${
+                        manualRecommendedIdSet.has(item.id)
                           ? 'bg-amber-100 text-amber-900 border-amber-400'
                           : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-amber-50'
                       }`}
                       title={
-                        activeRecommendedIdSet.has(item.id)
-                          ? 'ลบออกจากเมนูแนะนำประจำสัปดาห์'
-                          : 'เพิ่มเข้าเมนูแนะนำประจำสัปดาห์'
+                        manualRecommendedIdSet.has(item.id)
+                          ? 'ลบออกจากเมนูแนะนำหน้าเว็บ'
+                          : 'ยืนยันเพิ่มเข้าเมนูแนะนำหน้าเว็บ'
                       }
                     >
                       <Star
                         className={`w-3.5 h-3.5 ${
-                          activeRecommendedIdSet.has(item.id)
+                          manualRecommendedIdSet.has(item.id)
                             ? 'fill-amber-500 text-amber-600'
                             : 'text-stone-400'
                         }`}
                       />
-                      <span>{activeRecommendedIdSet.has(item.id) ? 'แนะนำแล้ว' : 'แนะนำ'}</span>
+                      <span>{manualRecommendedIdSet.has(item.id) ? 'แนะนำแล้ว' : 'แนะนำ'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSavingRecommended}
+                      onClick={() => handleToggleShowcaseMenu(item.id, 'new')}
+                      className={`py-1.5 px-2 rounded-xl font-bold border flex items-center gap-1 transition cursor-pointer shrink-0 ${
+                        manualNewIdSet.has(item.id)
+                          ? 'bg-emerald-100 text-emerald-900 border-emerald-400'
+                          : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-emerald-50'
+                      }`}
+                      title={
+                        manualNewIdSet.has(item.id)
+                          ? 'ลบออกจากเมนูมาใหม่หน้าเว็บ'
+                          : 'ยืนยันเพิ่มเข้าเมนูมาใหม่หน้าเว็บ'
+                      }
+                    >
+                      <Sparkles
+                        className={`w-3.5 h-3.5 ${
+                          manualNewIdSet.has(item.id) ? 'text-emerald-600' : 'text-stone-400'
+                        }`}
+                      />
+                      <span>{manualNewIdSet.has(item.id) ? 'มาใหม่แล้ว' : 'มาใหม่'}</span>
                     </button>
 
                     <button
@@ -1520,30 +1986,48 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
                           <button
                             type="button"
                             disabled={isSavingRecommended}
-                            onClick={() =>
-                              activeRecommendedIdSet.has(item.id)
-                                ? handleRemoveRecommended(item.id)
-                                : handleAddRecommended(item.id)
-                            }
+                            onClick={() => handleToggleShowcaseMenu(item.id, 'recommended')}
                             className={`px-2 py-1.5 rounded-xl font-bold border transition flex items-center gap-1 text-xs cursor-pointer ${
-                              activeRecommendedIdSet.has(item.id)
+                              manualRecommendedIdSet.has(item.id)
                                 ? 'bg-amber-100 text-amber-900 border-amber-400'
                                 : 'bg-white text-stone-600 border-stone-200 hover:bg-amber-50'
                             }`}
                             title={
-                              activeRecommendedIdSet.has(item.id)
-                                ? 'ลบออกจากเมนูแนะนำประจำสัปดาห์'
-                                : 'เพิ่มเข้าเมนูแนะนำประจำสัปดาห์'
+                              manualRecommendedIdSet.has(item.id)
+                                ? 'ลบออกจากเมนูแนะนำหน้าเว็บ'
+                                : 'ยืนยันเพิ่มเข้าเมนูแนะนำหน้าเว็บ'
                             }
                           >
                             <Star
                               className={`w-3.5 h-3.5 ${
-                                activeRecommendedIdSet.has(item.id)
+                                manualRecommendedIdSet.has(item.id)
                                   ? 'fill-amber-500 text-amber-600'
                                   : 'text-stone-400'
                               }`}
                             />
-                            <span>{activeRecommendedIdSet.has(item.id) ? 'แนะนำ' : '+แนะนำ'}</span>
+                            <span>{manualRecommendedIdSet.has(item.id) ? 'แนะนำ' : '+แนะนำ'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSavingRecommended}
+                            onClick={() => handleToggleShowcaseMenu(item.id, 'new')}
+                            className={`px-2 py-1.5 rounded-xl font-bold border transition flex items-center gap-1 text-xs cursor-pointer ${
+                              manualNewIdSet.has(item.id)
+                                ? 'bg-emerald-100 text-emerald-900 border-emerald-400'
+                                : 'bg-white text-stone-600 border-stone-200 hover:bg-emerald-50'
+                            }`}
+                            title={
+                              manualNewIdSet.has(item.id)
+                                ? 'ลบออกจากเมนูมาใหม่หน้าเว็บ'
+                                : 'ยืนยันเพิ่มเข้าเมนูมาใหม่หน้าเว็บ'
+                            }
+                          >
+                            <Sparkles
+                              className={`w-3.5 h-3.5 ${
+                                manualNewIdSet.has(item.id) ? 'text-emerald-600' : 'text-stone-400'
+                              }`}
+                            />
+                            <span>{manualNewIdSet.has(item.id) ? 'มาใหม่' : '+มาใหม่'}</span>
                           </button>
                           <button
                             type="button"
@@ -1656,6 +2140,8 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({
         }}
         onSubmit={handleFormSubmit}
         initialData={editingItem}
+        isRecommendedInitial={editingItem ? manualRecommendedIdSet.has(editingItem.id) : false}
+        isNewMenuInitial={editingItem ? manualNewIdSet.has(editingItem.id) : false}
         categories={categories}
         defaultPrepTimeMinutes={settings?.defaultPrepTimeMinutes}
       />

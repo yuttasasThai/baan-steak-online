@@ -9,6 +9,8 @@ import {
   Loader2,
   Package,
   RefreshCw,
+  Sparkles,
+  Star,
   Tag,
   Upload,
   Utensils,
@@ -23,8 +25,13 @@ import { sortCategories } from '../services/menuService';
 interface MenuFormModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSubmit: (data: Omit<MenuItem, 'id'>) => Promise<void>;
+  onSubmit: (
+    data: Omit<MenuItem, 'id'>,
+    showcaseFlags?: { isRecommended: boolean; isNewMenu: boolean }
+  ) => Promise<void>;
   initialData?: MenuItem | null;
+  isRecommendedInitial?: boolean;
+  isNewMenuInitial?: boolean;
   categories: CategoryItem[];
   defaultPrepTimeMinutes?: number;
 }
@@ -34,6 +41,8 @@ export const MenuFormModal: React.FC<MenuFormModalProps> = ({
   onClose,
   onSubmit,
   initialData,
+  isRecommendedInitial = false,
+  isNewMenuInitial = false,
   categories,
   defaultPrepTimeMinutes = DEFAULT_SHOP_PREP_MINUTES,
 }) => {
@@ -57,6 +66,8 @@ export const MenuFormModal: React.FC<MenuFormModalProps> = ({
   const [orderIndex, setOrderIndex] = useState(
     initialData ? String(Math.max(0, Number(initialData.orderIndex) || 0)) : '0'
   );
+  const [isRecommended, setIsRecommended] = useState(isRecommendedInitial);
+  const [isNewMenu, setIsNewMenu] = useState(isNewMenuInitial);
 
   // Phone Image selection states
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -100,12 +111,14 @@ export const MenuFormModal: React.FC<MenuFormModalProps> = ({
           : '10'
       );
       setOrderIndex(initialData ? String(Math.max(0, Number(initialData.orderIndex) || 0)) : '0');
+      setIsRecommended(isRecommendedInitial);
+      setIsNewMenu(isNewMenuInitial);
       setSelectedFile(null);
       setPreviewUrl(null);
       setErrorMsg('');
       setSubmitStatus('');
     }
-  }, [isOpen, initialData, sortedCategoryList]);
+  }, [isOpen, initialData, isRecommendedInitial, isNewMenuInitial, sortedCategoryList]);
 
   if (!isOpen) return null;
 
@@ -179,20 +192,23 @@ export const MenuFormModal: React.FC<MenuFormModalProps> = ({
       const parsedPrep = prepTimeMinutes.trim() ? Math.round(Number(prepTimeMinutes)) : 0;
       const parsedStock = Math.max(0, Math.floor(Number(stockCount) || 0));
       const finalIsAvailable = trackStock && parsedStock <= 0 ? false : isAvailable;
-      await onSubmit({
-        name: name.trim().slice(0, 120),
-        price: numPrice,
-        cost: numCost,
-        prepTimeMinutes: parsedPrep > 0 ? Math.max(1, Math.min(180, parsedPrep)) : 0,
-        category: (category.trim() || 'สเต็ก').slice(0, 60),
-        imageUrl: finalImageUrl,
-        description: description.trim().slice(0, 800),
-        isAvailable: finalIsAvailable,
-        isPublished,
-        trackStock,
-        ...(trackStock ? { stockCount: parsedStock } : {}),
-        orderIndex: Math.max(0, Number(orderIndex) || 0),
-      });
+      await onSubmit(
+        {
+          name: name.trim().slice(0, 120),
+          price: numPrice,
+          cost: numCost,
+          prepTimeMinutes: parsedPrep > 0 ? Math.max(1, Math.min(180, parsedPrep)) : 0,
+          category: (category.trim() || 'สเต็ก').slice(0, 60),
+          imageUrl: finalImageUrl,
+          description: description.trim().slice(0, 800),
+          isAvailable: finalIsAvailable,
+          isPublished,
+          trackStock,
+          ...(trackStock ? { stockCount: parsedStock } : {}),
+          orderIndex: Math.max(0, Number(orderIndex) || 0),
+        },
+        { isRecommended, isNewMenu }
+      );
 
       onClose();
     } catch (err) {
@@ -593,6 +609,75 @@ export const MenuFormModal: React.FC<MenuFormModalProps> = ({
                   }`}
                 >
                   {isPublished ? 'แสดง' : 'ซ่อน'}
+                </button>
+              </div>
+
+              {/* แนะนำบนหน้าเว็บ & เมนูมาใหม่ */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsRecommended((prev) => !prev)}
+                  className={`flex items-center justify-between p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                    isRecommended
+                      ? 'bg-amber-50 border-amber-400 text-amber-950 shadow-2xs'
+                      : 'bg-stone-50 border-stone-200 text-stone-600 hover:bg-amber-50/40'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Star
+                      className={`w-4 h-4 shrink-0 ${
+                        isRecommended ? 'fill-amber-500 text-amber-600' : 'text-stone-400'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="font-bold text-xs truncate">⭐ เมนูแนะนำ</div>
+                      <div className="text-[10px] text-stone-500 truncate">
+                        {isRecommended ? 'แสดงในแถบแนะนำหน้าเว็บ' : 'แตะเพื่อตั้งเป็นแนะนำ'}
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 ${
+                      isRecommended
+                        ? 'bg-amber-500 text-white'
+                        : 'bg-stone-200 text-stone-600'
+                    }`}
+                  >
+                    {isRecommended ? '✓ เปิด' : 'ปิด'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsNewMenu((prev) => !prev)}
+                  className={`flex items-center justify-between p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                    isNewMenu
+                      ? 'bg-emerald-50 border-emerald-400 text-emerald-950 shadow-2xs'
+                      : 'bg-stone-50 border-stone-200 text-stone-600 hover:bg-emerald-50/40'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Sparkles
+                      className={`w-4 h-4 shrink-0 ${
+                        isNewMenu ? 'text-emerald-600' : 'text-stone-400'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="font-bold text-xs truncate">✨ เมนูมาใหม่</div>
+                      <div className="text-[10px] text-stone-500 truncate">
+                        {isNewMenu ? 'ติดป้ายเมนูมาใหม่หน้าเว็บ' : 'แตะเพื่อติดป้ายมาใหม่'}
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 ${
+                      isNewMenu
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-stone-200 text-stone-600'
+                    }`}
+                  >
+                    {isNewMenu ? '✓ เปิด' : 'ปิด'}
+                  </span>
                 </button>
               </div>
             </div>

@@ -29,6 +29,7 @@ import {
   ShoppingBag,
   Smartphone,
   Sparkles,
+  Star,
   Store,
   Truck,
   Utensils,
@@ -419,32 +420,39 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
 
     const getSoldCount = (m: MenuItem) => (qtyByMenuId[m.id] || 0) + (qtyByName[m.name] || 0);
 
-    // Shop-managed manual recommendations (ร้านค้าเลือกเพิ่ม/ลบเอง)
+    // Shop-managed manual showcase (เมนูแนะนำ + เมนูมาใหม่ ที่ร้านกดยืนยันเพิ่มลงหน้าเว็บ)
     if (settings?.recommendedMenuMode === 'manual') {
       const byId = new Map(visibleMenus.map((m) => [m.id, m]));
-      const manualIds = Array.isArray(settings.recommendedMenuIds) ? settings.recommendedMenuIds : [];
+      const manualRecommendedIds = Array.isArray(settings.recommendedMenuIds) ? settings.recommendedMenuIds : [];
+      const manualNewIds = Array.isArray(settings.newMenuIds) ? settings.newMenuIds : [];
+      const recSet = new Set(manualRecommendedIds);
+      const newSet = new Set(manualNewIds);
       const seen = new Set<string>();
       const manualList: Array<{
         item: MenuItem;
-        badgeType: 'bestseller' | 'new';
+        badgeType: 'bestseller' | 'recommended' | 'new';
         badgeLabel: string;
         soldCount: number;
       }> = [];
 
-      manualIds.forEach((id) => {
+      const pushManualItem = (id: string) => {
         if (seen.has(id)) return;
         const found = byId.get(id);
         if (!found) return;
         seen.add(id);
+        const isRec = recSet.has(id);
+        const isNew = newSet.has(id);
         const soldCount = getSoldCount(found);
-        const useBestBadge = soldCount > 0 && manualList.length % 2 === 0;
         manualList.push({
           item: found,
-          badgeType: useBestBadge ? 'bestseller' : 'new',
-          badgeLabel: useBestBadge ? 'เมนูขายดี' : 'เมนูแนะนำร้าน',
+          badgeType: isNew && !isRec ? 'new' : 'recommended',
+          badgeLabel: isRec && isNew ? 'เมนูแนะนำ • มาใหม่' : isNew ? 'เมนูมาใหม่' : 'เมนูแนะนำ',
           soldCount,
         });
-      });
+      };
+
+      manualRecommendedIds.forEach(pushManualItem);
+      manualNewIds.forEach(pushManualItem);
 
       return manualList;
     }
@@ -465,7 +473,7 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
 
     const result: Array<{
       item: MenuItem;
-      badgeType: 'bestseller' | 'new';
+      badgeType: 'bestseller' | 'recommended' | 'new';
       badgeLabel: string;
       soldCount: number;
     }> = [];
@@ -507,7 +515,27 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
     }
 
     return result;
-  }, [visibleMenus, orders, settings?.recommendedMenuMode, settings?.recommendedMenuIds]);
+  }, [visibleMenus, orders, settings?.recommendedMenuMode, settings?.recommendedMenuIds, settings?.newMenuIds]);
+
+  const manualRecommendedIdSet = React.useMemo(
+    () =>
+      new Set(
+        settings?.recommendedMenuMode === 'manual' && Array.isArray(settings?.recommendedMenuIds)
+          ? settings.recommendedMenuIds
+          : []
+      ),
+    [settings?.recommendedMenuMode, settings?.recommendedMenuIds]
+  );
+
+  const manualNewIdSet = React.useMemo(
+    () =>
+      new Set(
+        settings?.recommendedMenuMode === 'manual' && Array.isArray(settings?.newMenuIds)
+          ? settings.newMenuIds
+          : []
+      ),
+    [settings?.recommendedMenuMode, settings?.newMenuIds]
+  );
 
   React.useEffect(() => {
     if (sliderActiveIdx >= weeklyRecommendations.length && weeklyRecommendations.length > 0) {
@@ -1440,18 +1468,28 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                 <Sparkles className="w-3.5 h-3.5" />
               </div>
               <h2 className="text-sm font-black text-stone-900 tracking-tight truncate">
-                แนะนำเมนูประจำสัปดาห์
+                {settings?.recommendedMenuMode === 'manual'
+                  ? manualNewIdSet.size > 0 && manualRecommendedIdSet.size > 0
+                    ? 'เมนูแนะนำ & เมนูมาใหม่'
+                    : manualNewIdSet.size > 0
+                    ? 'เมนูมาใหม่ประจำร้าน'
+                    : 'เมนูแนะนำประจำร้าน'
+                  : 'แนะนำเมนูประจำสัปดาห์'}
               </h2>
               {weeklyRecommendations[sliderActiveIdx] && (
                 <span
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black border shrink-0 transition-all ${
                     weeklyRecommendations[sliderActiveIdx].badgeType === 'bestseller'
                       ? 'bg-rose-100 text-rose-800 border-rose-200'
+                      : weeklyRecommendations[sliderActiveIdx].badgeType === 'recommended'
+                      ? 'bg-amber-100 text-amber-800 border-amber-200'
                       : 'bg-emerald-100 text-emerald-800 border-emerald-200'
                   }`}
                 >
                   {weeklyRecommendations[sliderActiveIdx].badgeType === 'bestseller'
                     ? '🔥 เมนูขายดี'
+                    : weeklyRecommendations[sliderActiveIdx].badgeType === 'recommended'
+                    ? `⭐ ${weeklyRecommendations[sliderActiveIdx].badgeLabel}`
                     : `✨ ${weeklyRecommendations[sliderActiveIdx].badgeLabel}`}
                 </span>
               )}
@@ -1503,12 +1541,17 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
             {weeklyRecommendations.map(({ item, badgeType, badgeLabel, soldCount }) => {
               const cartItem = cart.find((c) => c.menuItem.id === item.id);
               const isBest = badgeType === 'bestseller';
+              const isRec = badgeType === 'recommended';
 
               return (
                 <div
                   key={`weekly_${item.id}`}
                   className={`min-w-[238px] sm:min-w-[255px] max-w-[265px] shrink-0 snap-start bg-white rounded-xl p-2.5 border shadow-2xs flex items-center gap-2.5 transition ${
-                    isBest ? 'border-rose-200/90' : 'border-emerald-200/90'
+                    isBest
+                      ? 'border-rose-200/90'
+                      : isRec
+                      ? 'border-amber-200/90'
+                      : 'border-emerald-200/90'
                   }`}
                 >
                   {/* Thumbnail (Tap to Zoom) */}
@@ -1538,17 +1581,21 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                   {/* Content */}
                   <div className="flex-1 min-w-0 flex flex-col justify-between self-stretch">
                     <div className="space-y-0.5">
-                      {/* Alternating Badge: เมนูขายดี / เมนูใหม่ล่าสุด */}
+                      {/* Showcase Badge: เมนูขายดี / เมนูแนะนำ / เมนูมาใหม่ */}
                       <div className="flex items-center justify-between gap-1">
                         <span
                           className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-black leading-none border ${
                             isBest
                               ? 'bg-rose-50 text-rose-700 border-rose-200'
+                              : isRec
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
                               : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                           }`}
                         >
                           {isBest ? (
                             <Flame className="w-2.5 h-2.5 text-rose-600" />
+                          ) : isRec ? (
+                            <Star className="w-2.5 h-2.5 text-amber-500 fill-amber-500" />
                           ) : (
                             <Sparkles className="w-2.5 h-2.5 text-emerald-600" />
                           )}
@@ -1807,16 +1854,32 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                       >
                         {item.name}
                       </h3>
-                      {item.category && (
-                        <span
-                          className={`inline-block mt-1 px-2 py-0.5 rounded-md text-[10px] font-bold border ${
-                            item.category.trim() === 'สปาเก็ตตี้'
-                              ? 'bg-amber-50 text-amber-800 border-amber-200'
-                              : 'bg-stone-100 text-stone-600 border-stone-200'
-                          }`}
-                        >
-                          {item.category.trim() === 'สปาเก็ตตี้' ? `🍝 ${item.category}` : item.category}
-                        </span>
+                      {(item.category || manualRecommendedIdSet.has(item.id) || manualNewIdSet.has(item.id)) && (
+                        <div className="flex items-center gap-1 flex-wrap mt-1">
+                          {item.category && (
+                            <span
+                              className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                item.category.trim() === 'สปาเก็ตตี้'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-stone-100 text-stone-600 border-stone-200'
+                              }`}
+                            >
+                              {item.category.trim() === 'สปาเก็ตตี้' ? `🍝 ${item.category}` : item.category}
+                            </span>
+                          )}
+                          {manualRecommendedIdSet.has(item.id) && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-black bg-amber-50 text-amber-800 border border-amber-200">
+                              <Star className="w-2.5 h-2.5 text-amber-500 fill-amber-500" />
+                              <span>เมนูแนะนำ</span>
+                            </span>
+                          )}
+                          {manualNewIdSet.has(item.id) && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-black bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              <Sparkles className="w-2.5 h-2.5 text-emerald-600" />
+                              <span>เมนูมาใหม่</span>
+                            </span>
+                          )}
+                        </div>
                       )}
                     </div>
 
