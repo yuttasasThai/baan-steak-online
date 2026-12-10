@@ -52,6 +52,7 @@ export const DEFAULT_SHOP_SETTINGS: ShopSettings = {
   lineNotifySendOnCreate: true,
   recommendedMenuMode: 'auto',
   recommendedMenuIds: [],
+  newMenuIds: [],
   defaultPrepTimeMinutes: DEFAULT_SHOP_PREP_MINUTES,
   promptPayNumber: '',
   bankName: '',
@@ -159,6 +160,9 @@ export function subscribeShopSettings(
           recommendedMenuMode: data.recommendedMenuMode === 'manual' ? 'manual' : 'auto',
           recommendedMenuIds: Array.isArray(data.recommendedMenuIds)
             ? data.recommendedMenuIds.filter((id: unknown): id is string => typeof id === 'string')
+            : [],
+          newMenuIds: Array.isArray(data.newMenuIds)
+            ? data.newMenuIds.filter((id: unknown): id is string => typeof id === 'string')
             : [],
           defaultPrepTimeMinutes:
             typeof data.defaultPrepTimeMinutes === 'number' && data.defaultPrepTimeMinutes > 0
