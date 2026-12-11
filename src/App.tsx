@@ -34,6 +34,8 @@ import { AdminShopSettings } from './components/AdminShopSettings';
 import * as AdminSourceCodeExporterModule from './components/AdminSourceCodeExporter';
 import { AdminTableManager } from './components/AdminTableManager';
 import { CustomerWebsite } from './components/CustomerWebsite';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
 
 // Safe export resolution to prevent any Vercel MISSING_EXPORT build failure
 const AdminSourceCodeExporter: React.FC<{ onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void }> =
@@ -685,9 +687,11 @@ export function App() {
             className="flex items-center gap-2 cursor-pointer min-w-0 shrink"
             title="กลับไปหน้าหลัก"
           >
-            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-red-600 text-white flex items-center justify-center font-black text-base sm:text-lg shadow-xs shrink-0">
-              บ
-            </div>
+            <img
+              src="/pwa-192x192.png"
+              alt={SHOP_INFO.name}
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full object-cover shadow-xs shrink-0 border border-amber-400/70 bg-black"
+            />
             <div className="min-w-0">
               <div className="font-extrabold text-sm sm:text-base leading-tight text-red-600 truncate">
                 {SHOP_INFO.name}
@@ -700,6 +704,7 @@ export function App() {
 
           {/* Top Switcher: Customer vs Admin */}
           <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-2 min-w-0 max-w-full ml-auto">
+            <PWAInstallButton />
             {/* Store Status Quick Toggle (Always visible in header) */}
             <button
               type="button"
@@ -1159,6 +1164,8 @@ export function App() {
           </div>
         ))}
       </div>
+
+      <OfflineIndicator />
     </div>
   );
 }
