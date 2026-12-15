@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BarChart3,
@@ -54,6 +54,12 @@ import {
   hasTransferKeyAnnounced,
   markTransferKeyAnnounced,
 } from './utils/audioAlert';
+import {
+  clearAdminMemoryToken,
+  clearLegacyAdminStorage,
+  getAdminMemoryToken,
+  setAdminMemoryToken,
+} from './utils/adminSession';
 import { isOrderItemCancelled } from './utils/orderPrepUtils';
 import { isFirestoreQuotaError } from './firebase';
 import {
@@ -113,11 +119,9 @@ export function App() {
     'orders' | 'menus' | 'menu-costs' | 'expenses' | 'tables' | 'customers' | 'analytics' | 'settings' | 'export'
   >('orders');
 
-  // Admin authentication state (checked synchronously from sessionStorage)
-  const [isAdminLoggedIn, setIsAdminLoggedIn] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return Boolean(sessionStorage.getItem('admin_session_token'));
-  });
+  // Admin authentication state (persisted via server-issued HttpOnly cookie until explicit logout)
+  const [isAdminLoggedIn, setIsAdminLoggedIn] = useState<boolean>(false);
+  const [isCheckingAdminSession, setIsCheckingAdminSession] = useState<boolean>(true);
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
 
   // Link & QR Generator Modal state
@@ -546,33 +550,62 @@ export function App() {
     }
   };
 
-  // Check existing admin session on mount
-  useEffect(() => {
-    const token = sessionStorage.getItem('admin_session_token');
-    if (token) {
-      if (token.startsWith('vcl_sess_')) {
-        setIsAdminLoggedIn(true);
-      } else {
-        fetch('/api/admin/verify', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-        })
-          .then((r) => r.json())
-          .then((data) => {
-            if (data.valid) {
-              setIsAdminLoggedIn(true);
-            } else {
-              sessionStorage.removeItem('admin_session_token');
-              setIsAdminLoggedIn(false);
-            }
-          })
-          .catch(() => {
-            // If offline or static host, keep session if valid
-            setIsAdminLoggedIn(true);
-          });
+  const verifyAdminSession = useCallback(async (options?: { initialCheck?: boolean }) => {
+    clearLegacyAdminStorage();
+    const memToken = getAdminMemoryToken();
+    try {
+      const resp = await fetch('/api/admin/verify', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(memToken ? { Authorization: `Bearer ${memToken}` } : {}),
+        },
+      });
+      if (resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        if (data.valid) {
+          if (data.token) {
+            setAdminMemoryToken(data.token);
+          }
+          setIsAdminLoggedIn(true);
+          return true;
+        }
+      }
+      if (resp.status === 401 || resp.status === 403) {
+        clearAdminMemoryToken();
+        setIsAdminLoggedIn(false);
+        return false;
+      }
+    } catch {
+      // Do not force logout during transient network/offline interruptions
+    } finally {
+      if (options?.initialCheck) {
+        setIsCheckingAdminSession(false);
       }
     }
+    return false;
   }, []);
+
+  // Verify persistent HttpOnly admin session on mount and slide-refresh on resume/online
+  useEffect(() => {
+    void verifyAdminSession({ initialCheck: true });
+
+    const handleResumeCheck = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void verifyAdminSession();
+    };
+
+    window.addEventListener('online', handleResumeCheck);
+    window.addEventListener('focus', handleResumeCheck);
+    document.addEventListener('visibilitychange', handleResumeCheck);
+
+    return () => {
+      window.removeEventListener('online', handleResumeCheck);
+      window.removeEventListener('focus', handleResumeCheck);
+      document.removeEventListener('visibilitychange', handleResumeCheck);
+    };
+  }, [verifyAdminSession]);
 
   // View navigation helper that updates browser URL
   const navigateToView = (view: 'customer' | 'admin') => {
@@ -600,8 +633,7 @@ export function App() {
       const onAdmin = checkIsAdminPath();
       if (onAdmin) {
         setCurrentView('admin');
-        const token = sessionStorage.getItem('admin_session_token');
-        if (!token) {
+        if (!isCheckingAdminSession && !isAdminLoggedIn) {
           setIsLoginModalOpen(true);
         }
       } else {
@@ -612,36 +644,49 @@ export function App() {
     window.addEventListener('popstate', handleUrlChange);
     window.addEventListener('hashchange', handleUrlChange);
 
-    // Initial check on mount: if on admin URL and not logged in, prompt login modal
-    if (checkIsAdminPath()) {
-      const token = sessionStorage.getItem('admin_session_token');
-      if (!token) {
-        setIsLoginModalOpen(true);
-      }
-    }
-
     return () => {
       window.removeEventListener('popstate', handleUrlChange);
       window.removeEventListener('hashchange', handleUrlChange);
     };
-  }, []);
+  }, [isCheckingAdminSession, isAdminLoggedIn]);
+
+  // Prompt login only after initial persistent-cookie verification finishes
+  useEffect(() => {
+    if (!isCheckingAdminSession && currentView === 'admin' && !isAdminLoggedIn) {
+      setIsLoginModalOpen(true);
+    } else if (isAdminLoggedIn && isLoginModalOpen) {
+      setIsLoginModalOpen(false);
+    }
+  }, [isCheckingAdminSession, currentView, isAdminLoggedIn, isLoginModalOpen]);
 
   const handleLogout = async () => {
-    const token = sessionStorage.getItem('admin_session_token');
-    if (token) {
-      fetch('/api/admin/logout', {
+    const token = getAdminMemoryToken();
+    try {
+      await fetch('/api/admin/logout', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => {});
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      });
+    } catch {
+      // Continue local cleanup even if offline
     }
-    sessionStorage.removeItem('admin_session_token');
+    clearAdminMemoryToken();
+    clearLegacyAdminStorage();
     setIsAdminLoggedIn(false);
     navigateToView('customer');
     notify('ออกจากระบบ Admin เรียบร้อย', 'info');
   };
 
-  const handleOpenAdmin = () => {
+  const handleOpenAdmin = async () => {
     if (isAdminLoggedIn) {
+      navigateToView('admin');
+      return;
+    }
+    const valid = await verifyAdminSession({ initialCheck: true });
+    if (valid) {
       navigateToView('admin');
     } else {
       setIsLoginModalOpen(true);
@@ -688,7 +733,7 @@ export function App() {
             title="กลับไปหน้าหลัก"
           >
             <img
-              src="/pwa-192x192.png"
+              src="/pwa-192x192.png?v=23010"
               alt={SHOP_INFO.name}
               className="w-8 h-8 sm:w-9 sm:h-9 rounded-full object-cover shadow-xs shrink-0 border border-amber-400/70 bg-black"
             />
@@ -719,7 +764,7 @@ export function App() {
               <span>{settings.isOpen !== false ? '🟢 ร้านเปิด' : '🔴 ร้านปิด'}</span>
             </button>
 
-            {currentView === 'admin' ? (
+            {currentView === 'admin' && isAdminLoggedIn ? (
               <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-2 min-w-0">
                 {/* 🚨 ปุ่มเปิดหน้าต่างเด้งออเดอร์ทั้งหมดแบบเรียลไทม์ */}
                 <button
@@ -800,7 +845,7 @@ export function App() {
         </div>
 
         {/* Secondary Subnav for Admin Tabs */}
-        {currentView === 'admin' && (
+        {currentView === 'admin' && isAdminLoggedIn && (
           <div className="bg-stone-50 border-t border-stone-200">
             <div className="max-w-4xl mx-auto px-4 flex items-center gap-2 py-2 overflow-x-auto scrollbar-none">
               <button
@@ -954,7 +999,7 @@ export function App() {
       </header>
 
       {/* Sticky Alert Banner if modal is minimized and pending orders are waiting */}
-      {currentView === 'admin' && pendingIncomingOrders.length > 0 && !isIncomingModalOpen && (
+      {currentView === 'admin' && isAdminLoggedIn && pendingIncomingOrders.length > 0 && !isIncomingModalOpen && (
         <div className="sticky top-16 z-30 bg-gradient-to-r from-red-600 via-rose-600 to-red-700 text-white px-3 sm:px-4 py-2.5 shadow-md border-b-2 border-amber-300 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 animate-pulse w-full">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-lg sm:text-xl shrink-0">🚨</span>
@@ -1027,6 +1072,49 @@ export function App() {
             isAdmin={isAdminLoggedIn}
             onToggleShopOpen={handleToggleStoreStatus}
           />
+        ) : !isAdminLoggedIn ? (
+          <div className="max-w-md mx-auto my-8 p-6 bg-white rounded-3xl border border-stone-200 shadow-sm text-center space-y-4">
+            <div className="w-12 h-12 mx-auto rounded-2xl bg-red-50 text-red-600 flex items-center justify-center">
+              <Lock className="w-6 h-6" />
+            </div>
+            {isCheckingAdminSession ? (
+              <div className="space-y-1.5">
+                <h2 className="text-base font-extrabold text-stone-900">
+                  กำลังตรวจสอบสิทธิ์ผู้ดูแลระบบ...
+                </h2>
+                <p className="text-xs text-stone-500">
+                  กรุณารอสักครู่ ระบบกำลังกู้คืนสถานะการเข้าสู่ระบบของคุณ
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <h2 className="text-base font-extrabold text-stone-900">
+                    กรุณาเข้าสู่ระบบ Admin
+                  </h2>
+                  <p className="text-xs text-stone-500">
+                    เมื่อเข้าสู่ระบบแล้ว ระบบจะจำสถานะไว้ให้อัตโนมัติจนกว่าคุณจะกดออกจากระบบ
+                  </p>
+                </div>
+                <div className="flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsLoginModalOpen(true)}
+                    className="px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition cursor-pointer"
+                  >
+                    เข้าสู่ระบบ Admin
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateToView('customer')}
+                    className="px-4 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold transition cursor-pointer"
+                  >
+                    กลับหน้าสั่งอาหาร
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         ) : (
           <div className="space-y-4">
             {adminTab === 'orders' && (
@@ -1096,8 +1184,7 @@ export function App() {
         isOpen={isLoginModalOpen}
         onClose={() => {
           setIsLoginModalOpen(false);
-          const hasToken = typeof window !== 'undefined' && Boolean(sessionStorage.getItem('admin_session_token'));
-          if (!hasToken && checkIsAdminPath()) {
+          if (!isAdminLoggedIn && checkIsAdminPath()) {
             navigateToView('customer');
           }
         }}
@@ -1105,7 +1192,7 @@ export function App() {
           setIsAdminLoggedIn(true);
           setIsLoginModalOpen(false);
           navigateToView('admin');
-          notify('เข้าสู่ระบบ Admin สำเร็จ', 'success');
+          notify('เข้าสู่ระบบ Admin สำเร็จ (จำสถานะไว้จนกว่าจะกดออกจากระบบ)', 'success');
         }}
       />
 
@@ -1120,7 +1207,7 @@ export function App() {
 
       {/* 🚨 Incoming & Active Orders Popup Modal (เด้งขึ้นมาเห็นรายการออเดอร์ทั้งหมด และสถานะเรียลไทม์ รับออเดอร์, กำลังทำ, ส่งออเดอร์) */}
       <IncomingOrderModal
-        isOpen={isIncomingModalOpen && currentView === 'admin'}
+        isOpen={isIncomingModalOpen && currentView === 'admin' && isAdminLoggedIn}
         orders={allActiveOrders}
         pendingOrders={pendingIncomingOrders}
         menus={menus}

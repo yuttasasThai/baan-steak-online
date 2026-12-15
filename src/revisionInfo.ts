@@ -8,8 +8,8 @@ export interface RevisionRecord {
 }
 
 export const CURRENT_REVISION: RevisionRecord = {
-  version: '2.30.9',
-  revisionCode: 'rev-2.30.9',
+  version: '2.30.11',
+  revisionCode: 'rev-2.30.11',
   buildTimestamp: new Date().toISOString(),
   formattedDateTh: new Intl.DateTimeFormat('th-TH', {
     dateStyle: 'medium',
@@ -17,12 +17,12 @@ export const CURRENT_REVISION: RevisionRecord = {
     timeZone: 'Asia/Bangkok',
   }).format(new Date()),
   description:
-    'เวอร์ชัน 2.30.9: สร้างไอคอนหน้าจอโทรศัพท์มือถือ (PWA + iOS Apple Touch Icon + Maskable Icon) จากภาพโลโก้ร้าน พร้อมปุ่ม "เพิ่มลงหน้าจอ" (rev-2.30.9)',
+    'เวอร์ชัน 2.30.11: ค้างสถานะเข้าสู่ระบบ Admin อัตโนมัติ (ไม่ต้องใส่รหัส PIN ใหม่เมื่อเปิดแอป/รีเฟรช/ปิดแท็บ) จนกว่าจะกดออกจากระบบเอง + ตรวจสอบรหัสผ่านฝั่งเซิร์ฟเวอร์ด้วย HttpOnly Cookie (rev-2.30.11)',
   features: [
-    '📱 สร้างไอคอนแอปหน้าจอโทรศัพท์ครบทุกขนาด (192x192, 512x512, Maskable Android, 180x180 iPhone/iPad และ Favicon)',
-    '📲 เพิ่มปุ่ม "เพิ่มลงหน้าจอ" บนแถบด้านบน รองรับติดตั้งลงหน้าจอหลักบน Android และแนะนำวิธีเพิ่มบน iOS Safari',
-    '🖼️ เปลี่ยนโลโก้หัวเว็บเป็นภาพไอคอนร้าน บ้าน สเต็กออนไลน์ พร้อมรองรับการเปิดใช้งานแบบแอปเต็มหน้าจอ (Standalone)',
-    '🏷️ รันเลข Revision (rev-2.30.9) และหมายเลขรอบดาวน์โหลดในชื่อไฟล์ ZIP อัตโนมัติ',
+    '🔐 เข้าสู่ระบบ Admin ครั้งเดียวค้างสถานะต่อเนื่องข้ามการปิดแท็บ รีเฟรช หรือเปิดจากไอคอนหน้าจอมือถือ (อัปเดตอายุอัตโนมัติทุกครั้งที่กลับมาใช้งาน)',
+    '🛡️ ย้ายการตรวจสอบรหัส PIN และจัดเก็บเซสชันผ่าน HttpOnly Cookie + CSRF Protection ฝั่งเซิร์ฟเวอร์อย่างปลอดภัย (ล้างข้อมูลเฉพาะตอนกดออกจากระบบ)',
+    '⚡ อัปเดตการทำงานต่อเนื่องแม้เปลี่ยนสัญญาณเน็ตหรือพักหน้าจอมือถือ (ไม่เด้งออกอัตโนมัติ)',
+    '🏷️ รันเลข Revision (rev-2.30.11) และหมายเลขรอบดาวน์โหลดในชื่อไฟล์ ZIP อัตโนมัติ',
   ],
 };
 
