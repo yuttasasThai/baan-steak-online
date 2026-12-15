@@ -21,6 +21,7 @@ import {
 } from '../services/menuService';
 import { audioAlert } from '../utils/audioAlert';
 import { buildPromptPayPayload } from '../utils/promptpayQr';
+import { getAdminMemoryToken } from '../utils/adminSession';
 
 interface GatewayConfigStatus {
   omiseConfigured: boolean;
@@ -350,19 +351,17 @@ export const PromptPayPaymentModal: React.FC<PromptPayPaymentModalProps> = ({
   const handleAdminTestSimulateGateway = async () => {
     if (!order || isTestConfirming) return;
     audioAlert.unlock();
-    const token = typeof window !== 'undefined' ? sessionStorage.getItem('admin_session_token') : null;
-    if (!token) {
-      onNotify('ไม่พบ Token ผู้ดูแลระบบ กรุณาเข้าสู่ระบบ Admin ใหม่', 'error');
-      return;
-    }
+    const token = getAdminMemoryToken();
 
     setIsTestConfirming(true);
     try {
       const resp = await fetch('/api/payments/test-confirm', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
           orderId: order.id,

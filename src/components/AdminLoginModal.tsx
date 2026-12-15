@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Delete, Eye, EyeOff, Lock, ShieldCheck, X } from 'lucide-react';
+import { setAdminMemoryToken } from '../utils/adminSession';
 
 interface AdminLoginModalProps {
   isOpen: boolean;
@@ -18,9 +19,6 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   const [showPlainPin, setShowPlainPin] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Default master PIN for Baan Steak
-  const MASTER_PIN = '0850451606';
-
   useEffect(() => {
     if (isOpen) {
       setPin('');
@@ -34,14 +32,6 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
   if (!isOpen) return null;
 
-  const performLogin = (token?: string) => {
-    const sessionToken = token || `vcl_sess_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-    sessionStorage.setItem('admin_session_token', sessionToken);
-    setPin('');
-    setIsLoading(false);
-    onLoginSuccess();
-  };
-
   const verifyPin = async (rawPin: string) => {
     const cleanPin = rawPin.replace(/[^0-9]/g, '');
 
@@ -53,42 +43,44 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     setIsLoading(true);
     setErrorMessage(null);
 
-    // 1. Try backend server API first so we receive a server-signed HMAC bearer token
-    //    (required for /api/payments/test-confirm on both Node & Vercel serverless)
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutId = controller ? setTimeout(() => controller.abort(), 2500) : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
     try {
       const response = await fetch('/api/admin/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         body: JSON.stringify({ pin: cleanPin }),
         ...(controller ? { signal: controller.signal } : {}),
       });
 
-      if (response.ok) {
-        const contentType = response.headers.get('content-type') || '';
-        if (contentType.includes('application/json')) {
-          const data = await response.json();
-          if (data.success && data.token) {
-            performLogin(data.token);
-            return;
-          }
-        }
+      const contentType = response.headers.get('content-type') || '';
+      const data = contentType.includes('application/json')
+        ? await response.json().catch(() => ({}))
+        : {};
+
+      if (response.ok && data.success && data.token) {
+        setAdminMemoryToken(data.token);
+        setPin('');
+        setIsLoading(false);
+        onLoginSuccess();
+        return;
+      }
+
+      if (response.status === 401 || response.status === 400) {
+        setErrorMessage(data.error || 'รหัส PIN ไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง');
+      } else {
+        setErrorMessage('ไม่สามารถตรวจสอบรหัสผ่านได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง');
       }
     } catch {
-      // Backend unreachable or timed out; fall back below for Master PIN
+      setErrorMessage('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ตรวจสอบรหัสผ่านได้ กรุณาลองใหม่อีกครั้ง');
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
+      setIsLoading(false);
     }
-
-    // 2. Fallback check for Master PIN when API backend is unavailable
-    if (cleanPin === MASTER_PIN) {
-      performLogin();
-      return;
-    }
-
-    setErrorMessage('รหัส PIN ไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง');
-    setIsLoading(false);
   };
 
   const handleSubmit = (e: React.FormEvent) => {

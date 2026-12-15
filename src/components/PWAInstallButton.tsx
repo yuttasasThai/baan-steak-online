@@ -1,19 +1,47 @@
-import React, { useState } from 'react';
-import { ExternalLink, MoreVertical, Share, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, CheckCircle2, ExternalLink, MoreVertical, Share, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, isAndroid, install } = usePWAInstall();
   const [guidePlatform, setGuidePlatform] = useState<'ios' | 'android' | null>(null);
+  const [iconHealth, setIconHealth] = useState<'checking' | 'ok' | 'missing' | 'auth_proxy'>('checking');
+
+  const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+  const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isAiStudioProxyHost = hostname.endsWith('.run.app') || hostname.includes('aistudio.google.com');
+
+  useEffect(() => {
+    if (!guidePlatform || typeof window === 'undefined') return;
+    let cancelled = false;
+    setIconHealth('checking');
+
+    (async () => {
+      try {
+        const res = await fetch('/pwa-192x192.png?v=23010', { cache: 'no-store' });
+        const contentType = res.headers.get('content-type') || '';
+        if (cancelled) return;
+        if (res.ok && contentType.startsWith('image/')) {
+          setIconHealth(isAiStudioProxyHost ? 'auth_proxy' : 'ok');
+        } else {
+          setIconHealth('missing');
+        }
+      } catch {
+        if (!cancelled) setIconHealth('missing');
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [guidePlatform, isAiStudioProxyHost]);
 
   if (isInstalled) {
     return null;
   }
 
-  const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
-
   const handleClick = async () => {
-    if (isInstallable && !isInIframe) {
+    if (isInstallable && !isInIframe && !isAiStudioProxyHost) {
       await install();
       return;
     }
@@ -37,7 +65,7 @@ export const PWAInstallButton: React.FC = () => {
         title="เพิ่มไอคอน บ้าน สเต็กออนไลน์ ไว้บนหน้าจอโทรศัพท์"
       >
         <img
-          src="/pwa-192x192.png"
+          src="/pwa-192x192.png?v=23010"
           alt="ไอคอนแอป"
           className="w-5 h-5 rounded-full object-cover border border-amber-400 bg-black shrink-0"
         />
@@ -57,7 +85,7 @@ export const PWAInstallButton: React.FC = () => {
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
                 <img
-                  src="/pwa-192x192.png"
+                  src="/pwa-192x192.png?v=23010"
                   alt="ไอคอน บ้าน สเต็กออนไลน์"
                   className="w-14 h-14 rounded-2xl object-cover border-2 border-amber-400 shadow-sm shrink-0 bg-black"
                 />
@@ -80,10 +108,41 @@ export const PWAInstallButton: React.FC = () => {
               </button>
             </div>
 
+            {iconHealth === 'auth_proxy' && (
+              <div className="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-1.5">
+                <div className="flex items-center gap-1.5 font-black text-amber-900">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>คำเตือนสำคัญ (ป้องกันไอคอนสีเทา)</span>
+                </div>
+                <p className="leading-relaxed">
+                  ลิงก์ทดสอบ AI Studio (<code className="text-[10px]">.run.app</code>) มีระบบล็อกอินของ Google คั่นอยู่ ทำให้ระบบสร้างทางลัด Android ดึงรูปไอคอนไม่ได้และกลายเป็นสีเทา กรุณาเปิดผ่านเว็บจริงของร้าน (เช่น <strong>steak-online.vercel.app</strong>) แล้วค่อยกดเพิ่มลงหน้าจอครับ
+                </p>
+              </div>
+            )}
+
+            {iconHealth === 'missing' && (
+              <div className="p-3 rounded-2xl bg-rose-50 border border-rose-300 text-xs text-rose-950 space-y-1">
+                <div className="flex items-center gap-1.5 font-black text-rose-800">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>ยังไม่พบไฟล์ไอคอนบนเซิร์ฟเวอร์นี้</span>
+                </div>
+                <p className="leading-relaxed">
+                  กรุณาอัปเดตโค้ดเวอร์ชัน 2.30.10 ขึ้น GitHub/Vercel ก่อนติดตั้ง มิฉะนั้นไอคอนทางลัดจะเป็นสีเทาครับ
+                </p>
+              </div>
+            )}
+
+            {iconHealth === 'ok' && !isInIframe && (
+              <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-bold flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>ไฟล์ไอคอนพร้อมใช้งานแล้ว กดติดตั้งได้เลย</span>
+              </div>
+            )}
+
             {isInIframe && typeof window !== 'undefined' && (
               <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-2">
                 <p className="font-bold">
-                  กำลังเปิดอยู่ในกรอบตัวอย่าง: กรุณาเปิดลิงก์เว็บเต็มก่อนกดเพิ่มลงหน้าจอ เพื่อให้ได้ไอคอนของร้านโดยตรง
+                  กำลังเปิดอยู่ในกรอบตัวอย่าง: กรุณาเปิดหน้าเว็บเต็มก่อนกดเพิ่มลงหน้าจอ
                 </p>
                 <a
                   href={window.location.href}
@@ -123,7 +182,7 @@ export const PWAInstallButton: React.FC = () => {
                     1
                   </span>
                   <span>
-                    แตะเมนู <strong className="inline-flex items-center gap-0.5 text-stone-900"><MoreVertical className="w-3.5 h-3.5" /> จุด 3 จุด</strong> ที่มุมขวาบนของ Chrome
+                    หากเคยสร้างทางลัดสีเทาไว้ก่อนหน้า ให้<strong>ลบทางลัดเก่าออกจากหน้าจอมือถือก่อน</strong> แล้วรีเฟรชหน้าเว็บ 1 ครั้ง
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
@@ -131,7 +190,7 @@ export const PWAInstallButton: React.FC = () => {
                     2
                   </span>
                   <span>
-                    เลือก <strong>"เพิ่มลงในหน้าจอหลัก" (Add to Home screen)</strong> หรือ <strong>"ติดตั้งแอป"</strong>
+                    แตะเมนู <strong className="inline-flex items-center gap-0.5 text-stone-900"><MoreVertical className="w-3.5 h-3.5" /> จุด 3 จุด</strong> มุมขวาบนของ Chrome แล้วเลือก <strong>"เพิ่มลงในหน้าจอหลัก"</strong> (ดูว่าภาพตัวอย่างขึ้นเป็นโลโก้ร้านก่อนกดยืนยัน)
                   </span>
                 </li>
               </ol>
