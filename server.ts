@@ -8,6 +8,7 @@ import JSZip from 'jszip';
 import { registerSharedApiRoutes } from './api/_apiRoutes.js';
 
 const app = express();
+app.set('trust proxy', 1);
 const envPort = Number(process.env.PORT);
 const PORT =
   process.env.NODE_ENV !== 'production' || !envPort || envPort === 8080

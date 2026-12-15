@@ -1,12 +1,49 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, type Plugin} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+import {PWA_FALLBACK_ICONS} from './src/assets/pwaFallbackIcons';
+
+function ensurePwaIconsPlugin(): Plugin {
+  const syncIcons = () => {
+    const publicDir = path.resolve('public');
+    if (!fs.existsSync(publicDir)) {
+      fs.mkdirSync(publicDir, {recursive: true});
+    }
+    for (const [fileName, base64] of Object.entries(PWA_FALLBACK_ICONS)) {
+      const target = path.join(publicDir, fileName);
+      let needsWrite = !fs.existsSync(target);
+      if (!needsWrite) {
+        try {
+          const stat = fs.statSync(target);
+          if (stat.size < 500) needsWrite = true;
+        } catch {
+          needsWrite = true;
+        }
+      }
+      if (needsWrite) {
+        fs.writeFileSync(target, Buffer.from(base64, 'base64'));
+      }
+    }
+  };
+
+  return {
+    name: 'ensure-pwa-icons',
+    configResolved() {
+      syncIcons();
+    },
+    buildStart() {
+      syncIcons();
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
     plugins: [
+      ensurePwaIconsPlugin(),
       react(),
       tailwindcss(),
       VitePWA({
@@ -33,19 +70,19 @@ export default defineConfig(() => {
           scope: '/',
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: '/pwa-192x192.png?v=23010',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: '/pwa-512x512.png?v=23010',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: '/pwa-maskable-512x512.png?v=23010',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -56,6 +93,7 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/assets/aistudio/**', '**/*.zip'],
           maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
+          ignoreURLParametersMatching: [/^v$/],
           navigateFallbackDenylist: [/^\/api\//, /\.zip$/],
           runtimeCaching: [
             {
