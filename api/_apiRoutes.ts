@@ -3,13 +3,23 @@ import type { Express, Request, Response } from 'express';
 
 // In-memory active session tokens with timestamps (for stateful Node servers)
 export const activeAdminSessions = new Map<string, number>();
-export const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+export const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+const SESSION_COOKIE_MAX_AGE_SEC = 365 * 24 * 60 * 60;
+const ADMIN_COOKIE_NAME = 'baan_steak_admin_session';
 
 const SERVER_SALT = 'baan_steak_online_secure_salt_2026';
-const TARGET_PIN_HASH = crypto
+const DEFAULT_PIN_HASH = crypto
   .createHash('sha256')
   .update(`0850451606_${SERVER_SALT}`)
   .digest('hex');
+
+function getTargetPinHash(): string {
+  const envPin = (process.env.ADMIN_PIN || '').trim();
+  if (envPin) {
+    return crypto.createHash('sha256').update(`${envPin}_${SERVER_SALT}`).digest('hex');
+  }
+  return DEFAULT_PIN_HASH;
+}
 
 // Stateless HMAC signing secret fallback for serverless environments (e.g. Vercel)
 const TOKEN_HMAC_SECRET =
@@ -26,9 +36,60 @@ function issueAdminSessionToken(): string {
   return token;
 }
 
-export function isValidAdminBearer(req: Request): boolean {
-  const authHeader = req.headers.authorization;
-  const token = authHeader?.replace('Bearer ', '').trim();
+function getCookieValue(req: Request, name: string): string | null {
+  const raw = req.headers.cookie;
+  if (!raw || typeof raw !== 'string') return null;
+  const parts = raw.split(';');
+  for (const part of parts) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(part.slice(eqIdx + 1).trim());
+      } catch {
+        return part.slice(eqIdx + 1).trim();
+      }
+    }
+  }
+  return null;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return Boolean(req.secure || forwardedProto.includes('https'));
+}
+
+function setAdminSessionCookie(req: Request, res: Response, token: string): void {
+  const attrs = isHttpsRequest(req)
+    ? `Path=/; Max-Age=${SESSION_COOKIE_MAX_AGE_SEC}; HttpOnly; Secure; SameSite=None; Partitioned`
+    : `Path=/; Max-Age=${SESSION_COOKIE_MAX_AGE_SEC}; HttpOnly; SameSite=Lax`;
+  res.setHeader('Set-Cookie', `${ADMIN_COOKIE_NAME}=${encodeURIComponent(token)}; ${attrs}`);
+}
+
+function clearAdminSessionCookie(req: Request, res: Response): void {
+  const attrs = isHttpsRequest(req)
+    ? 'Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned'
+    : 'Path=/; Max-Age=0; HttpOnly; SameSite=Lax';
+  res.setHeader('Set-Cookie', `${ADMIN_COOKIE_NAME}=; ${attrs}`);
+}
+
+function hasValidCsrfCheck(req: Request): boolean {
+  if (req.headers['x-requested-with']) return true;
+  const origin = req.headers.origin;
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase();
+  if (origin && host) {
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      return originHost === host;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function isValidAdminTokenString(token: string | null | undefined): boolean {
   if (!token) return false;
 
   if (activeAdminSessions.has(token)) {
@@ -54,6 +115,19 @@ export function isValidAdminBearer(req: Request): boolean {
   const bufSig = Buffer.from(sigHex, 'utf8');
   const bufExp = Buffer.from(expectedHex, 'utf8');
   return bufSig.length === bufExp.length && crypto.timingSafeEqual(bufSig, bufExp);
+}
+
+export function isValidAdminBearer(req: Request): boolean {
+  const authHeader = req.headers.authorization;
+  const bearerToken = authHeader?.replace('Bearer ', '').trim();
+  if (isValidAdminTokenString(bearerToken)) {
+    return true;
+  }
+  const cookieToken = getCookieValue(req, ADMIN_COOKIE_NAME);
+  if (cookieToken && isValidAdminTokenString(cookieToken) && hasValidCsrfCheck(req)) {
+    return true;
+  }
+  return false;
 }
 
 export function isSafeHttpsEndpoint(rawUrl: string): boolean {
@@ -229,10 +303,11 @@ export function registerSharedApiRoutes(app: Express): void {
         .digest('hex');
 
       const bufInput = Buffer.from(inputHash, 'utf8');
-      const bufTarget = Buffer.from(TARGET_PIN_HASH, 'utf8');
+      const bufTarget = Buffer.from(getTargetPinHash(), 'utf8');
 
       if (bufInput.length === bufTarget.length && crypto.timingSafeEqual(bufInput, bufTarget)) {
         const sessionToken = issueAdminSessionToken();
+        setAdminSessionCookie(req, res, sessionToken);
         return res.json({ success: true, token: sessionToken });
       }
 
@@ -243,21 +318,32 @@ export function registerSharedApiRoutes(app: Express): void {
     }
   });
 
-  // POST /api/admin/verify - Verify session token
+  // POST /api/admin/verify - Verify session token or persistent HttpOnly cookie & slide expiry
   app.post('/api/admin/verify', (req: Request, res: Response) => {
     if (isValidAdminBearer(req)) {
-      return res.json({ valid: true });
+      const authHeader = req.headers.authorization;
+      const prevBearer = authHeader?.replace('Bearer ', '').trim();
+      const prevCookie = getCookieValue(req, ADMIN_COOKIE_NAME);
+      if (prevBearer) activeAdminSessions.delete(prevBearer);
+      if (prevCookie) activeAdminSessions.delete(prevCookie);
+      const refreshedToken = issueAdminSessionToken();
+      setAdminSessionCookie(req, res, refreshedToken);
+      return res.json({ valid: true, token: refreshedToken });
     }
     return res.status(401).json({ valid: false });
   });
 
-  // POST /api/admin/logout - Clear session token
+  // POST /api/admin/logout - Explicit logout clears server session and HttpOnly cookie
   app.post('/api/admin/logout', (req: Request, res: Response) => {
-    const authHeader = req.headers.authorization;
-    const token = authHeader?.replace('Bearer ', '').trim();
-    if (token) {
-      activeAdminSessions.delete(token);
+    if (!hasValidCsrfCheck(req) && !req.headers.authorization) {
+      return res.status(403).json({ success: false, error: 'Forbidden' });
     }
+    const authHeader = req.headers.authorization;
+    const bearerToken = authHeader?.replace('Bearer ', '').trim();
+    const cookieToken = getCookieValue(req, ADMIN_COOKIE_NAME);
+    if (bearerToken) activeAdminSessions.delete(bearerToken);
+    if (cookieToken) activeAdminSessions.delete(cookieToken);
+    clearAdminSessionCookie(req, res);
     return res.json({ success: true });
   });
 
