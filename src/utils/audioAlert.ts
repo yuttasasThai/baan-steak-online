@@ -6,7 +6,71 @@ export interface OrderSpeechTarget {
   deliveryType?: string;
   orderNumber?: string;
   status?: string;
-  items?: Array<{ name: string; quantity: number; isCancelled?: boolean; itemStatus?: string }>;
+  hasAddition?: boolean;
+  lastAdditionAt?: string;
+  lastAdditionItems?: Array<{
+    menuId?: string;
+    name: string;
+    quantity: number;
+    category?: string;
+    isCancelled?: boolean;
+    itemStatus?: string;
+  }>;
+  items?: Array<{
+    menuId?: string;
+    name: string;
+    quantity: number;
+    category?: string;
+    isCancelled?: boolean;
+    itemStatus?: string;
+  }>;
+}
+
+const menuCategoryById = new Map<string, string>();
+const menuCategoryByName = new Map<string, string>();
+
+function normalizeMenuLookupName(name?: string): string {
+  return (name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function isDrinkCategory(category?: string): boolean {
+  if (!category) return false;
+  return /เครื่องดื่ม|น้ำดื่ม|น้ำอัดลม|drink|beverage/i.test(category);
+}
+
+function isDrinkItemForSpeech(item: { menuId?: string; name: string; category?: string }): boolean {
+  // 1) ใช้หมวดหมู่เมนูโดยตรงก่อน (แม่นยำที่สุด)
+  if (item.category) {
+    return isDrinkCategory(item.category);
+  }
+  if (item.menuId && menuCategoryById.has(item.menuId)) {
+    return isDrinkCategory(menuCategoryById.get(item.menuId));
+  }
+  const normName = normalizeMenuLookupName(item.name);
+  if (normName && menuCategoryByName.has(normName)) {
+    return isDrinkCategory(menuCategoryByName.get(normName));
+  }
+
+  // 2) Fallback จากชื่อเมนู (ตัดชื่ออาหารที่มีคำว่า "น้ำ" ออก เพื่อไม่ให้เกี๊ยวน้ำ/ก๋วยเตี๋ยวน้ำ/น้ำซุป กลายเป็นขวด)
+  const name = item.name || '';
+  if (/เกี๊ยว|ก๋วยเตี๋ยว|ต้ม|แกง|ซุป|สุกี้|น้ำซุป|น้ำจิ้ม|น้ำสลัด|น้ำปลา|น้ำพริก|น้ำตก|ราดหน้า|ผัด|ยำ|สเต็ก|ข้าว|สปาเก็ตตี้|เฟรนช์ฟรายส์|สลัด|นักเก็ต|เบอร์เกอร์/i.test(name)) {
+    return false;
+  }
+  return /น้ำเปล่า|น้ำดื่ม|น้ำแร่|น้ำแข็ง|น้ำอัดลม|น้ำหวาน|น้ำแดง|น้ำเขียว|น้ำส้ม|น้ำมะนาว|น้ำผลไม้|น้ำเก๊กฮวย|น้ำกระเจี๊ยบ|น้ำอัญชัน|โค้ก|เป๊ปซี่|แฟนต้า|สไปรท์|เอสโคล่า|ชเวปส์|ชา|กาแฟ|โกโก้|ไมโล|โอวัลติน|นมสด|นมเย็น|นมชมพู|โซดา|อิตาเลียนโซดา|เอสเพรสโซ่|ลาเต้|คาปูชิโน่|อเมริกาโน่|มัทฉะ|มอคค่า|สมูทตี้|coke|pepsi|sprite|fanta|soda|water|tea|coffee|milk|juice/i.test(name);
+}
+
+export function getSpeechItemUnit(
+  item: { menuId?: string; name: string; category?: string },
+  order?: OrderSpeechTarget
+): 'ขวด' | 'กล่อง' | 'จาน' {
+  if (isDrinkItemForSpeech(item)) {
+    return 'ขวด';
+  }
+  const meta = order ? extractOrderSpeechMeta(order) : null;
+  if (meta?.isExplicitNonDineIn) {
+    return 'กล่อง';
+  }
+  return 'จาน';
 }
 
 interface ExtractedOrderSpeechMeta {
@@ -103,14 +167,17 @@ export function formatOrderTargetDescription(order?: OrderSpeechTarget): string 
   return 'ลูกค้าทานที่ร้าน';
 }
 
-function formatActiveOrderItemPhrases(order?: OrderSpeechTarget): string[] {
-  if (!order?.items || order.items.length === 0) return [];
-  const activeItems = order.items.filter(
+function formatActiveOrderItemPhrases(
+  order?: OrderSpeechTarget,
+  itemsOverride?: OrderSpeechTarget['items']
+): string[] {
+  const sourceItems = itemsOverride ?? order?.items;
+  if (!sourceItems || sourceItems.length === 0) return [];
+  const activeItems = sourceItems.filter(
     (it) => !it.isCancelled && it.itemStatus !== 'ยกเลิก'
   );
   return activeItems.map((it) => {
-    const isDrink = /น้ำ|โค้ก|เป๊ปซี่|ชา|กาแฟ|นม|โซดา/i.test(it.name);
-    const unit = isDrink ? 'แก้ว' : 'จาน';
+    const unit = getSpeechItemUnit(it, order);
     return `${it.name} ${it.quantity} ${unit}`;
   });
 }
@@ -153,11 +220,19 @@ export function formatOrderStatusSpeech(
     return 'เช็คบิลแล้ว';
   }
 
-  let result = `ออเดอร์ของ ${targetDesc} ${statusPhrase}`;
+  const isAdditionAlert =
+    statusText === 'รับออเดอร์' &&
+    Boolean(order.hasAddition && order.lastAdditionItems && order.lastAdditionItems.length > 0);
+  let result = isAdditionAlert
+    ? `ออเดอร์ของ ${targetDesc} สั่งอาหารเพิ่ม`
+    : `ออเดอร์ของ ${targetDesc} ${statusPhrase}`;
 
-  // หากเป็นสถานะ "รับออเดอร์" (ออเดอร์ใหม่เข้าค้างรับ) ให้ไล่รายการอาหารทั้งหมดด้วย
+  // หากเป็นสถานะ "รับออเดอร์" (ออเดอร์ใหม่เข้าค้างรับ หรือมีการสั่งเพิ่มเข้าบิลเดิม) ให้ไล่รายการอาหารด้วย
   if (statusText === 'รับออเดอร์') {
-    const itemPhrases = formatActiveOrderItemPhrases(order);
+    const itemPhrases = formatActiveOrderItemPhrases(
+      order,
+      isAdditionAlert ? order.lastAdditionItems : undefined
+    );
     if (itemPhrases.length > 0) {
       result += ` มีรายการดังนี้ ${itemPhrases.join(', ')}`;
     }
@@ -180,8 +255,16 @@ function buildOrderSpeechSegments(
   }
 
   const targetDesc = formatOrderTargetDescription(order);
-  const headText = `ออเดอร์ของ ${targetDesc} รับออเดอร์`;
-  const itemPhrases = formatActiveOrderItemPhrases(order);
+  const isAdditionAlert = Boolean(
+    order.hasAddition && order.lastAdditionItems && order.lastAdditionItems.length > 0
+  );
+  const headText = isAdditionAlert
+    ? `ออเดอร์ของ ${targetDesc} สั่งอาหารเพิ่ม`
+    : `ออเดอร์ของ ${targetDesc} รับออเดอร์`;
+  const itemPhrases = formatActiveOrderItemPhrases(
+    order,
+    isAdditionAlert ? order.lastAdditionItems : undefined
+  );
 
   if (itemPhrases.length === 0) {
     return [headText];
@@ -254,6 +337,8 @@ function splitSpeechTextIntoChunks(text: string, maxChars = 105): string[] {
 
 export interface ItemStatusSpeechParams {
   order?: OrderSpeechTarget;
+  menuId?: string;
+  category?: string;
   itemName: string;
   itemQuantity?: number;
   itemStatus: string;
@@ -264,6 +349,8 @@ export interface ItemStatusSpeechParams {
 
 export function formatOrderItemStatusSpeech({
   order,
+  menuId,
+  category,
   itemName,
   itemQuantity,
   itemStatus,
@@ -272,9 +359,8 @@ export function formatOrderItemStatusSpeech({
   totalLines,
 }: ItemStatusSpeechParams): string {
   const targetDesc = order ? formatOrderTargetDescription(order) : '';
-  const isDrink = /น้ำ|โค้ก|เป๊ปซี่|ชา|กาแฟ|นม|โซดา/i.test(itemName);
-  const unit = isDrink ? 'แก้ว' : 'จาน';
-  const qtyText = itemQuantity && itemQuantity > 1 ? ` ${itemQuantity} ${unit}` : '';
+  const unit = getSpeechItemUnit({ menuId, name: itemName, category }, order);
+  const qtyText = itemQuantity && itemQuantity > 0 ? ` ${itemQuantity} ${unit}` : '';
 
   let statusPhrase = itemStatus;
   if (itemStatus === 'รอทำ') statusPhrase = 'รอทำ';
@@ -545,6 +631,18 @@ class AudioAlertService {
       // ignore
     }
     this.notifyStateListeners();
+  }
+
+  public setMenusCatalog(menus: Array<{ id: string; name: string; category?: string }>): void {
+    menuCategoryById.clear();
+    menuCategoryByName.clear();
+    for (const m of menus) {
+      if (m.category) {
+        if (m.id) menuCategoryById.set(m.id, m.category);
+        const norm = normalizeMenuLookupName(m.name);
+        if (norm) menuCategoryByName.set(norm, m.category);
+      }
+    }
   }
 
   public async requestNotificationPermission(): Promise<boolean> {
