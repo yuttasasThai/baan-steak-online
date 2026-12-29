@@ -39,9 +39,11 @@ import {
 } from 'lucide-react';
 import { CartItem, CategoryItem, DiningType, MenuItem, Order, PaymentMethod, RestaurantTable, ShopSettings } from '../types';
 import {
+  appendItemsToOrder,
   calculateDeliveryFeeByDistance,
   calculateDistanceKm,
   createOrder,
+  findActiveOrderForTable,
   getCustomerRewardsByPhone,
   isDrinkCategory,
   mergeCategoriesWithMenus,
@@ -55,6 +57,7 @@ import { DeliveryMapPicker } from './DeliveryMapPicker';
 import { CustomerAppendOrderModal } from './CustomerAppendOrderModal';
 import { PromptPayPaymentModal } from './PromptPayPaymentModal';
 import { CURRENT_REVISION } from '../revisionInfo';
+import { buildShopClosedNotice } from '../utils/thaiDate';
 import {
   estimateOrderPrepMinutes,
   getOrderTimingMetrics,
@@ -271,6 +274,34 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
   const [urlTableNumber, setUrlTableNumber] = useState<string | null>(null);
   const [selectedTableNumber, setSelectedTableNumber] = useState<number | null>(null);
   const [completedOrderTableNumber, setCompletedOrderTableNumber] = useState<number | null>(null);
+
+  const isShopClosed = settings?.isOpen === false;
+  const closedNotice = React.useMemo(
+    () => buildShopClosedNotice(settings),
+    [
+      settings?.regularClosedMessage,
+      settings?.holidayClosedEnabled,
+      settings?.holidayClosedTitle,
+      settings?.holidayClosedStartDate,
+      settings?.holidayClosedEndDate,
+      settings?.holidayReopenDate,
+    ]
+  );
+
+  // Detect active open bill for the current dine-in table (so repeated QR scans merge into the same bill)
+  const currentTargetTableNumber =
+    diningType === 'มาทานที่ร้าน'
+      ? selectedTableNumber !== null
+        ? selectedTableNumber
+        : urlTableNumber
+        ? Number(urlTableNumber)
+        : null
+      : null;
+
+  const activeTableOrder = React.useMemo(() => {
+    if (diningType !== 'มาทานที่ร้าน' || !currentTargetTableNumber) return null;
+    return findActiveOrderForTable(orders, currentTargetTableNumber);
+  }, [orders, diningType, currentTargetTableNumber]);
 
   const handleSelectDiningType = (
     nextType: 'ส่งอาหารที่บ้าน' | 'นัดรับอาหาร' | 'มาทานที่ร้าน' | 'สั่งกลับบ้าน'
@@ -843,24 +874,43 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
           : undefined;
 
       const selectedTransferCheckout = paymentMethod === 'โอนชำระ';
-      const orderNum = await createOrder({
-        customerName: effectiveName,
-        customerPhone: (isTableOrder || isTakeawayOrder) ? (customerPhone.trim() || '-') : customerPhone.trim(),
-        address: effectiveAddress,
-        deliveryType: diningType,
-        tableNumber: submittedTableNumber,
-        gps: diningType === 'ส่งอาหารที่บ้าน' ? gpsLocation : null,
-        distanceKm: diningType === 'ส่งอาหารที่บ้าน' ? (distanceKm ?? 0) : 0,
-        items: orderItemsPayload,
-        estimatedPrepMinutes,
-        subtotal: foodSubtotal,
-        deliveryArea: effectiveDeliveryArea,
-        deliveryFee: effectiveDeliveryFee,
-        totalAmount: effectiveTotalAmount,
-        earnedRewardsNotice: customerRewardsNotice,
-        paymentMethod,
-        paymentStatus: 'unpaid',
-      });
+      const existingTableOrder =
+        diningType === 'มาทานที่ร้าน' && submittedTableNumber
+          ? findActiveOrderForTable(orders, submittedTableNumber)
+          : null;
+
+      let orderNum = '';
+      if (existingTableOrder) {
+        const appendRes = await appendItemsToOrder(
+          existingTableOrder.id,
+          orderItemsPayload,
+          `สแกน QR โต๊ะ ${submittedTableNumber} สั่งเพิ่มต่อบิลเดิม`,
+          {
+            reopenStatus: 'รับออเดอร์',
+            markCustomerAddition: true,
+          }
+        );
+        orderNum = appendRes.orderNumber || existingTableOrder.orderNumber;
+      } else {
+        orderNum = await createOrder({
+          customerName: effectiveName,
+          customerPhone: (isTableOrder || isTakeawayOrder) ? (customerPhone.trim() || '-') : customerPhone.trim(),
+          address: effectiveAddress,
+          deliveryType: diningType,
+          tableNumber: submittedTableNumber,
+          gps: diningType === 'ส่งอาหารที่บ้าน' ? gpsLocation : null,
+          distanceKm: diningType === 'ส่งอาหารที่บ้าน' ? (distanceKm ?? 0) : 0,
+          items: orderItemsPayload,
+          estimatedPrepMinutes,
+          subtotal: foodSubtotal,
+          deliveryArea: effectiveDeliveryArea,
+          deliveryFee: effectiveDeliveryFee,
+          totalAmount: effectiveTotalAmount,
+          earnedRewardsNotice: customerRewardsNotice,
+          paymentMethod,
+          paymentStatus: 'unpaid',
+        });
+      }
 
       setCompletedOrderRewards([...customerRewardsNotice]);
       setCompletedOrderDiningType(diningType);
@@ -923,9 +973,37 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
             (e.currentTarget as HTMLImageElement).src = heroImage;
           }}
           alt="บ้าน สเต็กออนไลน์"
-          className="w-full h-auto block rounded-2xl"
+          className={`w-full h-auto block rounded-2xl transition-all duration-300 ${
+            isShopClosed ? 'grayscale brightness-50 contrast-95' : ''
+          }`}
           loading="eager"
         />
+
+        {/* Large vivid overlay placed directly on top of the cover image when shop is closed */}
+        {isShopClosed && (
+          <div className="absolute inset-0 flex items-center justify-center p-3 sm:p-5 bg-stone-950/45 backdrop-blur-[1px]">
+            <div className="w-full max-w-md rounded-2xl border-2 border-white/85 bg-stone-900/80 px-4 py-4 sm:px-6 sm:py-5 text-center text-white shadow-2xl">
+              <div className="inline-flex items-center justify-center gap-1.5 text-xs sm:text-sm font-black uppercase tracking-wider text-rose-200 mb-1">
+                <span>⛔</span>
+                <span>{closedNotice.isHolidayMode ? 'ประกาศหยุดร้าน' : 'แจ้งปิดร้านวันนี้'}</span>
+              </div>
+              <h2 className="text-2xl sm:text-4xl font-black leading-tight tracking-tight drop-shadow-md text-white">
+                {closedNotice.heading}
+              </h2>
+              {closedNotice.subline && (
+                <p className="mt-2 text-base sm:text-xl font-extrabold leading-snug text-amber-200 drop-shadow-sm">
+                  {closedNotice.subline}
+                </p>
+              )}
+              {closedNotice.reopenLine && (
+                <p className="mt-1.5 text-base sm:text-xl font-black leading-snug text-emerald-300 drop-shadow-sm">
+                  {closedNotice.reopenLine}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
         <span
           className="absolute bottom-2 right-2.5 text-[10px] font-medium tabular-nums text-white/85 bg-black/40 px-1.5 py-0.5 rounded select-none pointer-events-none"
           aria-label={`Version ${CURRENT_REVISION.version}`}
@@ -945,8 +1023,8 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
           }
         }}
         className={`w-full py-2.5 sm:py-3 px-3.5 sm:px-4 rounded-2xl text-white font-black text-xs sm:text-base border-2 shadow-md flex items-center justify-between gap-2 tracking-wide transition cursor-pointer active:scale-98 ${
-          settings?.isOpen === false
-            ? 'bg-gradient-to-r from-rose-600 via-red-600 to-rose-700 border-rose-400 hover:brightness-110'
+          isShopClosed
+            ? 'bg-gradient-to-r from-stone-700 via-stone-800 to-stone-900 border-stone-500 hover:brightness-110'
             : 'bg-gradient-to-r from-emerald-600 via-green-600 to-emerald-700 border-emerald-400 hover:brightness-110'
         }`}
         title="แตะเพื่อสลับเปิด/ปิดร้าน (สำหรับร้านค้า)"
@@ -954,17 +1032,17 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="w-2.5 h-2.5 rounded-full bg-white animate-ping shrink-0"></span>
           <span className="text-base sm:text-lg shrink-0">
-            {settings?.isOpen === false ? '🔴' : '🟢'}
+            {isShopClosed ? '🔴' : '🟢'}
           </span>
           <div className="text-left min-w-0">
             <div className="drop-shadow-xs font-black tracking-wide leading-tight">
-              {settings?.isOpen === false
-                ? 'วันนี้ร้านปิด (งดรับออเดอร์ชั่วคราว)'
+              {isShopClosed
+                ? `${closedNotice.heading} (งดรับออเดอร์ชั่วคราว)`
                 : 'วันนี้ร้านเปิด (สั่งอาหารได้เลยครับ)'}
             </div>
             <div className="text-[11px] sm:text-xs font-bold text-amber-100 mt-0.5 leading-snug">
-              {settings?.isOpen === false
-                ? 'ร้านหยุดทุกวันอังคาร และ วันเสาร์'
+              {isShopClosed
+                ? closedNotice.compactSummary
                 : 'ร้านเปิด 17.00-21.00 (สั่งล่วงหน้าก่อนได้)'}
             </div>
           </div>
@@ -973,6 +1051,9 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
           {isAdmin ? '👆 แตะเพื่อสลับสถานะ' : '⚙️ จัดการร้าน'}
         </span>
       </button>
+
+      {/* Main storefront body turns grayscale when shop is closed */}
+      <div className={`space-y-4 transition-all duration-300 ${isShopClosed ? 'grayscale opacity-80' : ''}`}>
 
       {/* 2.0 Real-time Table Status Indicator (ใต้ปุ่ม ร้านเปิด/ร้านปิด ตามที่กำหนดในลิงก์ Admin) */}
       {tables && tables.length > 0 && (
@@ -1051,10 +1132,15 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
               <span className="text-stone-500 font-medium ml-1">
                 (ทานที่ร้าน ฟรีค่าจัดส่ง)
               </span>
+              {activeTableOrder && (
+                <div className="text-[11px] font-black text-emerald-700 mt-0.5">
+                  รวมต่อในบิลเดิม #{activeTableOrder.orderNumber} อัตโนมัติ (ไม่แยกบิล)
+                </div>
+              )}
             </div>
           </div>
           <span className="text-[10px] bg-amber-200/80 px-2 py-0.5 rounded-full font-extrabold text-amber-900 shrink-0">
-            สแกนจากโต๊ะ
+            {activeTableOrder ? 'สั่งเพิ่มต่อบิล' : 'สแกนจากโต๊ะ'}
           </span>
         </div>
       )}
@@ -1956,6 +2042,8 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
         )}
       </div>
 
+      </div>{/* End grayscale wrapper for closed shop state */}
+
       {/* 9, 10, 11, 12, 13. Cart Drawer & Customer Order Form */}
       {isCartOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4 animate-fadeIn">
@@ -2098,14 +2186,21 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                   <div className="space-y-3 bg-amber-50/60 p-3.5 rounded-2xl border border-amber-200 animate-fadeIn">
                     {/* ข้อมูลโต๊ะ */}
                     {urlTableNumber ? (
-                      <div className="p-2.5 bg-emerald-50 rounded-xl border border-emerald-300 text-xs flex items-center justify-between text-emerald-950">
-                        <div className="flex items-center gap-2">
-                          <span className="text-base">🍽️</span>
-                          <span className="font-extrabold">สแกนจาก QR ประจำโต๊ะ: โต๊ะ {urlTableNumber}</span>
+                      <div className="p-2.5 bg-emerald-50 rounded-xl border border-emerald-300 text-xs space-y-1 text-emerald-950">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="text-base">🍽️</span>
+                            <span className="font-extrabold">สแกนจาก QR ประจำโต๊ะ: โต๊ะ {urlTableNumber}</span>
+                          </div>
+                          <span className="px-2 py-0.5 bg-emerald-600 text-white font-black text-[10px] rounded-lg shrink-0">
+                            {activeTableOrder ? 'ต่อบิลเดิม' : 'จองโต๊ะเรียบร้อย'}
+                          </span>
                         </div>
-                        <span className="px-2 py-0.5 bg-emerald-600 text-white font-black text-[10px] rounded-lg">
-                          จองโต๊ะเรียบร้อย
-                        </span>
+                        {activeTableOrder && (
+                          <div className="text-[11px] font-bold text-emerald-800">
+                            รายการนี้จะรวมต่อเข้าบิล #{activeTableOrder.orderNumber} อัตโนมัติ (ไม่แยกบิล)
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div>
@@ -2658,6 +2753,8 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                       <span>ปักหมุด GPS แล้ว ยืนยัน สั่งอาหาร ({diningType})</span>
                     ) : diningType === 'ส่งอาหารที่บ้าน' && isOutOfDeliveryZone && isOutOfZoneProceed !== 'yes' ? (
                       <span>นอกเขตบริการ (เลือกเปลี่ยนรูปแบบการรับ)</span>
+                    ) : activeTableOrder ? (
+                      <span>ยืนยันเพิ่มเข้าบิลเดิม (#{activeTableOrder.orderNumber})</span>
                     ) : (
                       <span>ยืนยัน สั่งอาหาร ({diningType})</span>
                     )}

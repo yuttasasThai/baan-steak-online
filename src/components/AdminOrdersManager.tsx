@@ -286,7 +286,7 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
   const [selectedFilter, setSelectedFilter] = useState<
     'ทั้งหมด' | 'รับออเดอร์' | 'กำลังทำ' | 'ส่งออเดอร์' | 'กำลังส่ง'
   >('ทั้งหมด');
-  const [viewTab, setViewTab] = useState<'active' | 'archived' | 'checkedout' | 'cancelled'>('active');
+  const [viewTab, setViewTab] = useState<'all' | 'active' | 'archived' | 'checkedout' | 'cancelled'>('active');
   const [dateRange, setDateRange] = useState<OrderDateRangeFilter>('all');
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
@@ -587,6 +587,7 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
   // Per-range counts specifically for the currently active viewTab
   const currentTabDateCounts = useMemo(() => {
     const matchesCurrentTab = (o: Order) => {
+      if (viewTab === 'all') return true;
       if (viewTab === 'active') {
         return (
           o.status !== 'ส่งแล้ว' &&
@@ -611,6 +612,13 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
   }, [normalizedOrders, viewTab]);
 
   // Financial totals for selected historical tabs
+  const allNonCancelledTotalAmount = useMemo(
+    () =>
+      dateFilteredOrders
+        .filter((o) => o.status !== 'ยกเลิก' && !o.isCancelled)
+        .reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0),
+    [dateFilteredOrders]
+  );
   const archivedTotalAmount = useMemo(
     () => archivedOrders.reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0),
     [archivedOrders]
@@ -926,7 +934,17 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
               <span>หมวดหมู่รายการออเดอร์</span>
               <span className="text-[10px] font-bold text-stone-400">แตะเพื่อสลับดู</span>
             </div>
-            <div className="grid grid-cols-4 gap-2 place-items-center">
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 place-items-center">
+              <Circular3DButton
+                icon={<ListChecks className="w-4.5 h-4.5" />}
+                label="ทั้งหมด"
+                title="แสดงออเดอร์ทั้งหมดรวม รอจัดการ, ส่งแล้ว, เช็คบิลแล้ว และยกเลิกแล้ว"
+                tone={viewTab === 'all' ? 'indigo' : 'pearl'}
+                size="md"
+                badge={dateFilteredOrders.length}
+                active={viewTab === 'all'}
+                onClick={() => setViewTab('all')}
+              />
               <Circular3DButton
                 icon={<Zap className="w-4.5 h-4.5" />}
                 label="รอจัดการ"
@@ -1734,6 +1752,226 @@ export const AdminOrdersManager: React.FC<AdminOrdersManagerProps> = ({
                   })}
                 </tbody>
               </table>
+            </div>
+          </div>
+        )
+      )}
+
+      {/* 4.9 ALL ORDERS UNIFIED VIEW (แสดงออเดอร์ทั้งหมดรวม รอจัดการ, ส่งแล้ว, เช็คบิลแล้ว, ยกเลิกแล้ว) */}
+      {viewTab === 'all' && (
+        dateFilteredOrders.length === 0 ? (
+          <div className="p-12 text-center bg-white rounded-2xl border border-stone-200 text-stone-400 space-y-2.5">
+            <ListChecks className="w-10 h-10 mx-auto text-stone-300" />
+            <div className="text-sm font-bold text-stone-700">
+              {dateRange === 'all' ? 'ยังไม่มีรายการออเดอร์ในระบบ' : 'ไม่มีรายการออเดอร์ในช่วงวันที่ที่เลือก'}
+            </div>
+            {dateRange !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setDateRange('all')}
+                className="px-3.5 py-1.5 bg-stone-900 hover:bg-black text-white rounded-xl text-xs font-bold cursor-pointer"
+              >
+                แสดงทุกช่วงเวลา
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="bg-indigo-50 border border-indigo-200 p-3 rounded-xl text-xs text-indigo-950 flex flex-wrap items-center justify-between gap-2 font-medium">
+              <div className="flex flex-wrap items-center gap-2">
+                <ListChecks className="w-4 h-4 text-indigo-700 shrink-0" />
+                <span>
+                  รายการออเดอร์ทั้งหมด <strong>{dateFilteredOrders.length}</strong> รายการ
+                  {dateRange !== 'all' && ` (${DATE_RANGE_OPTIONS.find((d) => d.id === dateRange)?.label})`}
+                </span>
+                <span className="text-stone-500">•</span>
+                <span className="text-red-700 font-bold">รอจัดการ {activeOrders.length}</span>
+                <span className="text-emerald-700 font-bold">ส่งแล้ว {archivedOrders.length}</span>
+                <span className="text-teal-800 font-bold">เช็คบิล {checkedOutOrders.length}</span>
+                <span className="text-rose-700 font-bold">ยกเลิก {cancelledOrders.length}</span>
+              </div>
+              <span className="font-black text-indigo-950 tabular-nums">
+                ยอดรวม (ไม่รวมยกเลิก) ฿{allNonCancelledTotalAmount.toLocaleString()}
+              </span>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-stone-200 shadow-xs overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse min-w-[960px]">
+                  <thead>
+                    <tr className="bg-stone-50 border-b border-stone-200 text-stone-700 font-extrabold text-[11px] uppercase">
+                      <th className="py-3 px-3 w-10 text-center">#</th>
+                      <th className="py-3 px-3 min-w-[115px]">เลขออเดอร์</th>
+                      <th className="py-3 px-3 min-w-[90px]">วันที่ / เวลา</th>
+                      <th className="py-3 px-3 min-w-[130px]">ลูกค้า / เบอร์</th>
+                      <th className="py-3 px-3 min-w-[230px]">รายการอาหาร & สถานะรายเมนู</th>
+                      <th className="py-3 px-3 min-w-[140px] text-center bg-amber-50/70 border-x border-amber-200 text-amber-950 font-black">
+                        มาเอง,นำส่ง,นัดรับ
+                      </th>
+                      <th className="py-3 px-3 min-w-[100px] text-right">ยอดรวม</th>
+                      <th className="py-3 px-3 min-w-[115px] text-center">สถานะ</th>
+                      <th className="py-3 px-3 min-w-[220px] text-center">จัดการ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-100">
+                    {dateFilteredOrders.map((order, idx) => {
+                      const isCancelled = Boolean(order.isCancelled || order.status === 'ยกเลิก');
+                      const isCheckedOut = order.status === 'เช็คบิล' && !isCancelled;
+                      const isDelivered = order.status === 'ส่งแล้ว' && !isCancelled;
+                      const isTerminal = isCancelled || isCheckedOut;
+                      const badge = STATUS_BADGE_STYLES[order.status] || STATUS_BADGE_STYLES['รับออเดอร์'];
+                      return (
+                        <tr
+                          key={order.id}
+                          className={`hover:bg-stone-50/80 transition ${
+                            isCancelled
+                              ? 'bg-rose-50/35 opacity-80'
+                              : isCheckedOut
+                              ? 'bg-teal-50/25'
+                              : isDelivered
+                              ? 'bg-emerald-50/20'
+                              : ''
+                          }`}
+                        >
+                          <td className="py-3 px-3 text-center font-bold text-stone-400">
+                            {idx + 1}
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="font-mono font-black text-stone-900">
+                              #{order.orderNumber}
+                            </div>
+                            {order.hasAddition && !isTerminal && (
+                              <span className="inline-block mt-0.5 text-[10px] font-black px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                                + มีสั่งเพิ่ม
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <div className="font-bold text-stone-700">{formatOrderDate(order.createdAt)}</div>
+                            <div className="text-[11px] text-stone-500">{formatOrderTime(order.createdAt)}</div>
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="font-bold text-stone-900">{order.customerName || '-'}</div>
+                            <div className="text-[11px] text-stone-500">{order.customerPhone || '-'}</div>
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="space-y-1">
+                              {(order.items || []).map((it, iIdx) => {
+                                const itemCancelled = isOrderItemCancelled(it);
+                                const itemSt = it.itemStatus || (isDelivered || isCheckedOut ? 'เสิร์ฟแล้ว' : 'รอทำ');
+                                return (
+                                  <div
+                                    key={`${order.id}-all-it-${iIdx}`}
+                                    className={`flex items-center justify-between gap-2 text-[11px] ${
+                                      itemCancelled ? 'line-through text-stone-400' : 'text-stone-800'
+                                    }`}
+                                  >
+                                    <span className="font-semibold truncate">
+                                      • {it.name} <strong className="text-red-700">x{it.quantity}</strong>
+                                    </span>
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                                        itemCancelled
+                                          ? 'bg-rose-100 text-rose-700'
+                                          : itemSt === 'เสิร์ฟแล้ว'
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : itemSt === 'พร้อมเสิร์ฟ'
+                                          ? 'bg-teal-100 text-teal-800'
+                                          : itemSt === 'กำลังทำ'
+                                          ? 'bg-blue-100 text-blue-800'
+                                          : 'bg-amber-100 text-amber-800'
+                                      }`}
+                                    >
+                                      {itemCancelled ? 'ยกเลิก' : itemSt}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                              {!isCancelled && (
+                                <div className="pt-0.5">
+                                  <OrderCompletionBadge order={order} />
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-center bg-amber-50/30 border-x border-amber-100">
+                            {renderDeliveryTypeBadge(order.deliveryType, order.tableNumber)}
+                          </td>
+                          <td className="py-3 px-3 text-right whitespace-nowrap">
+                            <div className="font-black text-stone-900 tabular-nums">
+                              ฿{(Number(order.totalAmount) || 0).toLocaleString()}
+                            </div>
+                            <div className="mt-1 flex justify-end">{renderPaymentBadge(order)}</div>
+                          </td>
+                          <td className="py-3 px-3 text-center">
+                            <span
+                              className={`inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-black border whitespace-nowrap ${badge.bg} ${badge.text} ${badge.border}`}
+                            >
+                              {badge.label}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="flex flex-wrap items-center justify-center gap-1.5">
+                              {!isTerminal && (
+                                <>
+                                  <Circular3DButton
+                                    icon={<ListChecks className="w-4 h-4" />}
+                                    label="สถานะ"
+                                    title="อัปเดตสถานะออเดอร์และรายเมนู"
+                                    tone="indigo"
+                                    size="sm"
+                                    onClick={() => setStatusModalOrderId(order.id)}
+                                  />
+                                  <Circular3DButton
+                                    icon={<Plus className="w-4 h-4" />}
+                                    label="สั่งเพิ่ม"
+                                    title="เพิ่มเมนูเข้าบิลนี้"
+                                    tone="amber"
+                                    size="sm"
+                                    onClick={() => setOrderToAppend(order)}
+                                  />
+                                  <Circular3DButton
+                                    icon={<Wallet className="w-4 h-4" />}
+                                    label="เช็คบิล"
+                                    title="เช็คบิลออเดอร์นี้"
+                                    tone="teal"
+                                    size="sm"
+                                    onClick={() => setCheckBillOrderId(order.id)}
+                                  />
+                                </>
+                              )}
+                              <Circular3DButton
+                                icon={<Printer className="w-4 h-4" />}
+                                label="ใบเสร็จ"
+                                title="พิมพ์ใบเสร็จ"
+                                tone="gold"
+                                size="sm"
+                                onClick={() => setReceiptOrder(order)}
+                              />
+                              <Circular3DButton
+                                icon={<Eye className="w-4 h-4" />}
+                                label="ดูข้อมูล"
+                                title="ดูรายละเอียดออเดอร์"
+                                tone="pearl"
+                                size="sm"
+                                onClick={() => setDetailOrder(order)}
+                              />
+                              <Circular3DButton
+                                icon={<Trash2 className="w-4 h-4" />}
+                                label="ลบ"
+                                title="ลบออเดอร์"
+                                tone="crimson"
+                                size="sm"
+                                onClick={() => setOrderToDelete(order)}
+                              />
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )

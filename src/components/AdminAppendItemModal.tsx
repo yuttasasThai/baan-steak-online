@@ -107,9 +107,15 @@ export const AdminAppendItemModal: React.FC<AdminAppendItemModalProps> = ({
         prepTimeMinutes: resolveMenuPrepTimeMinutes(it.menuItem, defaultPrepTimeMinutes),
       }));
 
-      await appendItemsToOrder(order.id, itemsToAdd, customNote.trim() || 'แอดมินคีย์สั่งเพิ่ม');
+      const res = await appendItemsToOrder(order.id, itemsToAdd, customNote.trim() || 'แอดมินคีย์สั่งเพิ่ม');
 
-      // Voice notification for added items
+      // Voice notification for added items (uses accurate ขวด / จาน / กล่อง units)
+      const speechAddedItems = selectedList.map((it) => ({
+        menuId: it.menuItem.id,
+        name: it.menuItem.name,
+        quantity: it.quantity,
+        category: it.menuItem.category,
+      }));
       audioAlert.playOrderStatusAlert(
         {
           customerName: order.customerName,
@@ -117,13 +123,15 @@ export const AdminAppendItemModal: React.FC<AdminAppendItemModalProps> = ({
           deliveryType: order.deliveryType,
           orderNumber: order.orderNumber,
           status: 'รับออเดอร์',
-          items: itemsToAdd,
+          hasAddition: true,
+          lastAdditionItems: speechAddedItems,
+          items: speechAddedItems,
         },
         'รับออเดอร์'
       );
 
       onNotify(
-        `✅ เพิ่มรายการในออเดอร์ #${order.orderNumber} เรียบร้อยแล้ว (เพิ่ม ฿${addedSubtotal.toLocaleString()})`,
+        `✅ เพิ่มรายการในออเดอร์ #${order.orderNumber} เรียบร้อยแล้ว (เพิ่ม ฿${addedSubtotal.toLocaleString()} • สถานะ: ${res.nextStatus})`,
         'success'
       );
       setSelectedItems({});

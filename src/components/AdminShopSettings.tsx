@@ -49,6 +49,7 @@ import {
 import { DEFAULT_SHOP_PREP_MINUTES } from '../utils/orderPrepUtils';
 import { audioAlert } from '../utils/audioAlert';
 import { normalizePromptPayTarget } from '../utils/promptpayQr';
+import { buildShopClosedNotice } from '../utils/thaiDate';
 
 interface AdminShopSettingsProps {
   settings: ShopSettings;
@@ -61,8 +62,26 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
   onNotify,
   onNavigateToExport,
 }) => {
-  // Store status: Open / Closed
+  // Store status: Open / Closed & closure overlay messages
   const [isOpen, setIsOpen] = useState<boolean>(settings.isOpen !== false);
+  const [regularClosedMessage, setRegularClosedMessage] = useState<string>(
+    settings.regularClosedMessage || 'ร้านปิดทุกวันอังคารและวันเสาร์'
+  );
+  const [holidayClosedEnabled, setHolidayClosedEnabled] = useState<boolean>(
+    Boolean(settings.holidayClosedEnabled)
+  );
+  const [holidayClosedTitle, setHolidayClosedTitle] = useState<string>(
+    settings.holidayClosedTitle || 'ประกาศหยุดร้านช่วงเทศกาล'
+  );
+  const [holidayClosedStartDate, setHolidayClosedStartDate] = useState<string>(
+    settings.holidayClosedStartDate || ''
+  );
+  const [holidayClosedEndDate, setHolidayClosedEndDate] = useState<string>(
+    settings.holidayClosedEndDate || ''
+  );
+  const [holidayReopenDate, setHolidayReopenDate] = useState<string>(
+    settings.holidayReopenDate || ''
+  );
 
   // Hide admin button in customer top navigation bar
   const [hideAdminButton, setHideAdminButton] = useState<boolean>(
@@ -240,6 +259,13 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
     setBankAccountNumber(settings.bankAccountNumber || '');
     setBankAccountName(settings.bankAccountName || '');
     setPaymentGatewayMode(settings.paymentGatewayMode || 'auto');
+    setIsOpen(settings.isOpen !== false);
+    setRegularClosedMessage(settings.regularClosedMessage || 'ร้านปิดทุกวันอังคารและวันเสาร์');
+    setHolidayClosedEnabled(Boolean(settings.holidayClosedEnabled));
+    setHolidayClosedTitle(settings.holidayClosedTitle || 'ประกาศหยุดร้านช่วงเทศกาล');
+    setHolidayClosedStartDate(settings.holidayClosedStartDate || '');
+    setHolidayClosedEndDate(settings.holidayClosedEndDate || '');
+    setHolidayReopenDate(settings.holidayReopenDate || '');
   }, [
     settings.shopLatitude,
     settings.shopLongitude,
@@ -249,6 +275,13 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
     settings.bankAccountNumber,
     settings.bankAccountName,
     settings.paymentGatewayMode,
+    settings.isOpen,
+    settings.regularClosedMessage,
+    settings.holidayClosedEnabled,
+    settings.holidayClosedTitle,
+    settings.holidayClosedStartDate,
+    settings.holidayClosedEndDate,
+    settings.holidayReopenDate,
   ]);
 
   const [isSaving, setIsSaving] = useState(false);
@@ -342,6 +375,12 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
         bankAccountNumber: bankAccountNumber.trim(),
         bankAccountName: bankAccountName.trim(),
         paymentGatewayMode,
+        regularClosedMessage: regularClosedMessage.trim() || 'ร้านปิดทุกวันอังคารและวันเสาร์',
+        holidayClosedEnabled,
+        holidayClosedTitle: holidayClosedTitle.trim() || 'ประกาศหยุดร้านช่วงเทศกาล',
+        holidayClosedStartDate: holidayClosedStartDate.trim(),
+        holidayClosedEndDate: holidayClosedEndDate.trim(),
+        holidayReopenDate: holidayReopenDate.trim(),
       });
 
       onNotify('บันทึกการตั้งค่าร้าน, LINE Official Account และระบบแจ้งเตือนเรียบร้อยแล้ว', 'success');
@@ -735,6 +774,119 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
               <span className="text-base">🔴</span>
               <span>ร้านปิด</span>
             </button>
+          </div>
+
+          {/* Regular closed message + Holiday/Festival closure notice settings */}
+          <div className="pt-3 border-t border-stone-100 space-y-3">
+            <div>
+              <label className="block text-xs font-bold text-stone-700 mb-1">
+                ข้อความวันหยุดประจำ (แสดงทับภาพหน้าปกเมื่อกดปิดร้าน)
+              </label>
+              <input
+                type="text"
+                value={regularClosedMessage}
+                onChange={(e) => setRegularClosedMessage(e.target.value)}
+                placeholder="ร้านปิดทุกวันอังคารและวันเสาร์"
+                className="w-full px-3 py-2 text-sm bg-stone-50 border border-stone-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-500/30 focus:border-red-500"
+              />
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-3">
+              <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+                <span className="text-xs sm:text-sm font-black text-amber-950">
+                  กำหนดข้อความร้านปิดช่วงเทศกาล (แสดงตำแหน่งเดียวกับข้อความร้านปิด)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={holidayClosedEnabled}
+                  onChange={(e) => setHolidayClosedEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-red-600 cursor-pointer shrink-0"
+                />
+              </label>
+
+              <div className={`space-y-2.5 ${holidayClosedEnabled ? '' : 'opacity-60'}`}>
+                <div>
+                  <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                    หัวข้อประกาศหยุดช่วงเทศกาล
+                  </label>
+                  <input
+                    type="text"
+                    value={holidayClosedTitle}
+                    onChange={(e) => setHolidayClosedTitle(e.target.value)}
+                    placeholder="เช่น ร้านหยุดช่วงเทศกาลสงกรานต์"
+                    className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-amber-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                      ร้านหยุด วันที่
+                    </label>
+                    <input
+                      type="date"
+                      value={holidayClosedStartDate}
+                      onChange={(e) => setHolidayClosedStartDate(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs bg-white border border-amber-300 rounded-xl focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                      ถึง วันที่
+                    </label>
+                    <input
+                      type="date"
+                      value={holidayClosedEndDate}
+                      onChange={(e) => setHolidayClosedEndDate(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs bg-white border border-amber-300 rounded-xl focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                      จะเปิดวันที่
+                    </label>
+                    <input
+                      type="date"
+                      value={holidayReopenDate}
+                      onChange={(e) => setHolidayReopenDate(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs bg-white border border-amber-300 rounded-xl focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Live mini preview of the closed cover overlay box */}
+            {(() => {
+              const previewNotice = buildShopClosedNotice({
+                regularClosedMessage,
+                holidayClosedEnabled,
+                holidayClosedTitle,
+                holidayClosedStartDate,
+                holidayClosedEndDate,
+                holidayReopenDate,
+              });
+              return (
+                <div className="rounded-2xl border border-stone-300 bg-stone-800 px-4 py-3 text-center text-white space-y-1">
+                  <div className="text-[10px] font-bold text-stone-300">
+                    ตัวอย่างกล่องข้อความที่จะวางทับภาพหน้าปก (เมื่อกดปุ่มร้านปิด)
+                  </div>
+                  <div className="text-lg sm:text-xl font-black tracking-tight">
+                    {previewNotice.heading}
+                  </div>
+                  {previewNotice.subline && (
+                    <div className="text-xs sm:text-sm font-extrabold text-amber-200">
+                      {previewNotice.subline}
+                    </div>
+                  )}
+                  {previewNotice.reopenLine && (
+                    <div className="text-xs sm:text-sm font-black text-emerald-300">
+                      {previewNotice.reopenLine}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>
 

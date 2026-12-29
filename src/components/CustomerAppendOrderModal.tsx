@@ -112,7 +112,10 @@ export const CustomerAppendOrderModal: React.FC<CustomerAppendOrderModalProps> =
         prepTimeMinutes: resolveMenuPrepTimeMinutes(it.menuItem, defaultPrepTimeMinutes),
       }));
 
-      await appendItemsToOrder(order.id, itemsToAdd, customNote.trim() || 'ลูกค้าสั่งเพิ่ม');
+      await appendItemsToOrder(order.id, itemsToAdd, customNote.trim() || 'ลูกค้าสั่งเพิ่ม', {
+        reopenStatus: 'รับออเดอร์',
+        markCustomerAddition: true,
+      });
 
       onNotify(
         `🎉 สั่งอาหารเพิ่มในออเดอร์ #${order.orderNumber} เรียบร้อยแล้ว (รวมยอด ฿${newTotalEstimate.toLocaleString()})`,
