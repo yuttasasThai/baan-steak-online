@@ -59,6 +59,12 @@ export const DEFAULT_SHOP_SETTINGS: ShopSettings = {
   bankAccountNumber: '',
   bankAccountName: '',
   paymentGatewayMode: 'auto',
+  regularClosedMessage: 'ร้านปิดทุกวันอังคารและวันเสาร์',
+  holidayClosedEnabled: false,
+  holidayClosedTitle: 'ประกาศหยุดร้านช่วงเทศกาล',
+  holidayClosedStartDate: '',
+  holidayClosedEndDate: '',
+  holidayReopenDate: '',
 };
 
 export const SHOP_INFO = {
@@ -176,6 +182,21 @@ export function subscribeShopSettings(
             data.paymentGatewayMode === 'omise_promptpay' || data.paymentGatewayMode === 'promptpay_qr'
               ? data.paymentGatewayMode
               : 'auto',
+          regularClosedMessage:
+            typeof data.regularClosedMessage === 'string' && data.regularClosedMessage.trim()
+              ? data.regularClosedMessage
+              : 'ร้านปิดทุกวันอังคารและวันเสาร์',
+          holidayClosedEnabled: Boolean(data.holidayClosedEnabled),
+          holidayClosedTitle:
+            typeof data.holidayClosedTitle === 'string' && data.holidayClosedTitle.trim()
+              ? data.holidayClosedTitle
+              : 'ประกาศหยุดร้านช่วงเทศกาล',
+          holidayClosedStartDate:
+            typeof data.holidayClosedStartDate === 'string' ? data.holidayClosedStartDate : '',
+          holidayClosedEndDate:
+            typeof data.holidayClosedEndDate === 'string' ? data.holidayClosedEndDate : '',
+          holidayReopenDate:
+            typeof data.holidayReopenDate === 'string' ? data.holidayReopenDate : '',
         });
       } else {
         onUpdate(DEFAULT_SHOP_SETTINGS);
@@ -1128,6 +1149,9 @@ export function subscribeOrders(
           paymentChargeId: typeof data.paymentChargeId === 'string' ? data.paymentChargeId : undefined,
           paymentRef: typeof data.paymentRef === 'string' ? data.paymentRef : undefined,
           paymentQrPayload: typeof data.paymentQrPayload === 'string' ? data.paymentQrPayload : undefined,
+          hasAddition: Boolean(data.hasAddition),
+          lastAdditionAt: typeof data.lastAdditionAt === 'string' ? data.lastAdditionAt : undefined,
+          lastAdditionItems: Array.isArray(data.lastAdditionItems) ? data.lastAdditionItems : undefined,
         });
       });
       if (options?.cacheToLocalStorage && orders.length > 0 && typeof window !== 'undefined') {
@@ -1539,8 +1563,9 @@ export async function confirmOrderTransferPayment(
 export async function appendItemsToOrder(
   orderId: string,
   newItems: Array<{ menuId: string; name: string; price: number; quantity: number; prepTimeMinutes?: number }>,
-  customNote?: string
-): Promise<{ newSubtotal: number; newTotal: number }> {
+  customNote?: string,
+  options?: { reopenStatus?: 'รับออเดอร์' | 'กำลังทำ'; markCustomerAddition?: boolean }
+): Promise<{ newSubtotal: number; newTotal: number; orderNumber: string; nextStatus: OrderStatus }> {
   if (!newItems || newItems.length === 0) {
     throw new Error('กรุณาเลือกรายการอาหารที่ต้องการสั่งเพิ่ม');
   }
@@ -1604,34 +1629,42 @@ export async function appendItemsToOrder(
 
       const currentItems = (orderData.items || []) as OrderItem[];
 
-      // Merge items: only merge into an active (non-cancelled) unserved line of the same menuId
+      // Preserve exact status of items already cooking/ready/served:
+      // Only merge into an existing non-cancelled line that is still 'รอทำ'.
       const merged: OrderItem[] = [...currentItems];
+      const addedFreshItems: OrderItem[] = [];
       for (const it of newItems) {
+        const safeQty = Math.max(1, Number(it.quantity) || 1);
+        const safePrep =
+          typeof it.prepTimeMinutes === 'number' && it.prepTimeMinutes > 0
+            ? Math.max(1, Math.min(180, Math.round(it.prepTimeMinutes)))
+            : undefined;
+        const freshItem: OrderItem = {
+          menuId: it.menuId,
+          name: it.name,
+          price: Number(it.price) || 0,
+          quantity: safeQty,
+          itemStatus: 'รอทำ',
+          ...(safePrep ? { prepTimeMinutes: safePrep } : {}),
+        };
+        addedFreshItems.push(freshItem);
+
         const existingIdx = merged.findIndex(
           (m) =>
             !isOrderItemCancelled(m) &&
             m.menuId === it.menuId &&
-            normalizeOrderItemStatus(m.itemStatus) !== 'เสิร์ฟแล้ว'
+            normalizeOrderItemStatus(m.itemStatus) === 'รอทำ' &&
+            orderStatus !== 'ส่งแล้ว' &&
+            orderStatus !== 'ส่งออเดอร์' &&
+            orderStatus !== 'กำลังส่ง'
         );
         if (existingIdx >= 0) {
           merged[existingIdx] = {
             ...merged[existingIdx],
-            quantity: (merged[existingIdx].quantity || 1) + it.quantity,
-            ...(typeof it.prepTimeMinutes === 'number' && it.prepTimeMinutes > 0
-              ? { prepTimeMinutes: Math.max(1, Math.min(180, Math.round(it.prepTimeMinutes))) }
-              : {}),
+            quantity: (merged[existingIdx].quantity || 1) + safeQty,
+            ...(safePrep ? { prepTimeMinutes: safePrep } : {}),
           };
         } else {
-          const freshItem: OrderItem = {
-            menuId: it.menuId,
-            name: it.name,
-            price: Number(it.price) || 0,
-            quantity: Math.max(1, Number(it.quantity) || 1),
-            itemStatus: 'รอทำ',
-          };
-          if (typeof it.prepTimeMinutes === 'number' && it.prepTimeMinutes > 0) {
-            freshItem.prepTimeMinutes = Math.max(1, Math.min(180, Math.round(it.prepTimeMinutes)));
-          }
           merged.push(freshItem);
         }
       }
@@ -1648,6 +1681,19 @@ export async function appendItemsToOrder(
       const existingEstimated = Number(orderData.estimatedPrepMinutes) || 0;
       const nextEstimatedPrep = Math.max(existingEstimated, estimatedPrepMinutes);
 
+      // Reopen status when appending so new items remain 'รอทำ' and visible in active queue
+      let nextStatus: OrderStatus = orderStatus;
+      if (options?.markCustomerAddition && options?.reopenStatus) {
+        nextStatus = options.reopenStatus;
+      } else if (
+        orderStatus === 'ส่งแล้ว' ||
+        orderStatus === 'ส่งออเดอร์' ||
+        orderStatus === 'กำลังส่ง' ||
+        orderData.isArchived
+      ) {
+        nextStatus = options?.reopenStatus || 'กำลังทำ';
+      }
+
       const currentNotes = orderData.notes || '';
       const newNoteText = customNote
         ? `${currentNotes ? currentNotes + ' | ' : ''}สั่งเพิ่ม: ${customNote}`
@@ -1657,16 +1703,24 @@ export async function appendItemsToOrder(
         items: merged,
         subtotal: newSubtotal,
         totalAmount: newTotal,
+        status: nextStatus,
+        isArchived: false,
         estimatedPrepMinutes: nextEstimatedPrep,
         cancelledItemsCount: merged.length - activeItems.length,
         hasAddition: true,
         lastAdditionAt: nowIso,
+        lastAdditionItems: addedFreshItems,
         updatedAt: nowIso,
         ...(newNoteText ? { notes: newNoteText } : {}),
       });
       menuUpdates.forEach((mu) => tx.update(mu.ref, mu.data));
 
-      return { newSubtotal, newTotal };
+      return {
+        newSubtotal,
+        newTotal,
+        orderNumber: String(orderData.orderNumber || orderId),
+        nextStatus,
+      };
     });
   } catch (error) {
     if (
@@ -1946,6 +2000,33 @@ export function isOrderHoldingTable(order: Order): boolean {
   }
   const hasTable = extractOrderTableIdentifier(order) !== '';
   return hasTable && (order.deliveryType === 'มาทานที่ร้าน' || (order.tableNumber !== undefined && order.tableNumber !== null));
+}
+
+// Helper: Find the newest active (non-checked-out, non-cancelled) dine-in order for a given table number
+export function findActiveOrderForTable(
+  orders: Order[],
+  tableNumber: number | string | null | undefined
+): Order | null {
+  if (tableNumber === null || tableNumber === undefined || String(tableNumber).trim() === '') {
+    return null;
+  }
+  const targetRaw = String(tableNumber).replace(/^โต๊ะ(?:ที่)?\s*/i, '').trim();
+  const targetNum = parseInt(targetRaw, 10);
+  const targetNorm = !isNaN(targetNum) ? String(targetNum) : targetRaw;
+  if (!targetNorm) return null;
+
+  const matching = orders.filter((ord) => {
+    if (!isOrderHoldingTable(ord)) return false;
+    const raw = extractOrderTableIdentifier(ord);
+    if (!raw) return false;
+    const parsed = parseInt(raw, 10);
+    const norm = !isNaN(parsed) ? String(parsed) : raw;
+    return norm === targetNorm;
+  });
+
+  if (matching.length === 0) return null;
+  matching.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  return matching[0];
 }
 
 // Reconcile occupied tables with live orders atomically via Transaction so table count is never overwritten
