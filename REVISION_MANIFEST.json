@@ -1,10 +1,10 @@
 {
   "project": "บ้าน สเต็กออนไลน์ (Baan Steak Online)",
-  "revision": "rev-2.30.11",
-  "runSequence": "r12",
-  "fileName": "baan-steak-patch-rev-2.30.11-r12-20261215-141241.zip",
+  "revision": "rev-2.30.12",
+  "runSequence": "r13",
+  "fileName": "baan-steak-patch-rev-2.30.12-r13-20261229-164541.zip",
   "exportType": "patch",
-  "exportedAt": "2026-12-15T07:12:41.681Z",
-  "bangkokTimestamp": "20261215-141241",
-  "totalFilesCount": 67
+  "exportedAt": "2026-12-29T09:45:41.108Z",
+  "bangkokTimestamp": "20261229-164541",
+  "totalFilesCount": 68
 }
