@@ -95,6 +95,9 @@ export interface Order {
   paymentChargeId?: string;
   paymentRef?: string;
   paymentQrPayload?: string;
+  hasAddition?: boolean; // true เมื่อมีการสั่งเพิ่มต่อเข้าบิลเดิม
+  lastAdditionAt?: string; // วันเวลาล่าสุดที่สั่งอาหารเพิ่ม
+  lastAdditionItems?: OrderItem[]; // รายการอาหารที่เพิ่งสั่งเพิ่มล่าสุด (สำหรับเสียงเตือน/แจ้งเตือน)
 }
 
 export interface DailyExpenseItem {
@@ -146,6 +149,12 @@ export interface ShopSettings {
   bankAccountNumber?: string; // เลขที่บัญชีธนาคาร
   bankAccountName?: string; // ชื่อบัญชีธนาคาร
   paymentGatewayMode?: 'auto' | 'omise_promptpay' | 'promptpay_qr';
+  regularClosedMessage?: string; // ข้อความแจ้งวันหยุดประจำ เช่น "ร้านปิดทุกวันอังคารและวันเสาร์"
+  holidayClosedEnabled?: boolean; // เปิดใช้ข้อความหยุดร้านช่วงเทศกาล
+  holidayClosedTitle?: string; // หัวข้อประกาศหยุดเทศกาล
+  holidayClosedStartDate?: string; // วันที่เริ่มหยุด (YYYY-MM-DD)
+  holidayClosedEndDate?: string; // วันที่สิ้นสุดการหยุด (YYYY-MM-DD)
+  holidayReopenDate?: string; // วันที่จะเปิดร้านอีกครั้ง (YYYY-MM-DD)
 }
 
 export interface CustomerRecord {

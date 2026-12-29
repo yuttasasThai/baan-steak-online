@@ -323,7 +323,13 @@ export function App() {
   const [isIncomingModalOpen, setIsIncomingModalOpen] = useState(false);
   const [isSoundEnabled, setIsSoundEnabled] = useState(() => audioAlert.isEnabled());
   const prevPendingCountRef = useRef<number | null>(null);
+  const prevPendingSigRef = useRef<string | null>(null);
   const hasSeededTransferKeysRef = useRef(false);
+
+  // Sync live menu catalog into audio alert service for accurate drink/food unit speech
+  useEffect(() => {
+    audioAlert.setMenusCatalog(menus);
+  }, [menus]);
 
   useEffect(() => {
     return audioAlert.subscribeState(() => {
@@ -414,13 +420,18 @@ export function App() {
     }
 
     if (pendingIncomingOrders.length > 0) {
-      // Auto pop up modal when new orders arrive or on first mount in admin view with pending orders
+      const currentSig = pendingIncomingOrders
+        .map((o) => `${o.id}:${o.lastAdditionAt || o.createdAt}:${o.items?.length || 0}`)
+        .join('|');
+      // Auto pop up modal when new orders arrive, additions happen, or on first mount in admin view with pending orders
       if (
         prevPendingCountRef.current === null ||
-        pendingIncomingOrders.length > prevPendingCountRef.current
+        pendingIncomingOrders.length > prevPendingCountRef.current ||
+        (prevPendingSigRef.current !== null && currentSig !== prevPendingSigRef.current)
       ) {
         setIsIncomingModalOpen(true);
       }
+      prevPendingSigRef.current = currentSig;
 
       // Start/update repeating voice audio loop until accepted
       audioAlert.updateRepeatingOrders(
@@ -430,6 +441,9 @@ export function App() {
           deliveryType: o.deliveryType,
           orderNumber: o.orderNumber,
           status: o.status || 'รับออเดอร์',
+          hasAddition: o.hasAddition,
+          lastAdditionAt: o.lastAdditionAt,
+          lastAdditionItems: (o.lastAdditionItems || []).filter((it) => !isOrderItemCancelled(it)),
           items: (o.items || []).filter((it) => !isOrderItemCancelled(it)),
         }))
       );
@@ -437,6 +451,7 @@ export function App() {
       // All pending orders accepted: stop looping audio and close modal
       audioAlert.stopRepeatingOrderAlert();
       setIsIncomingModalOpen(false);
+      prevPendingSigRef.current = '';
     }
 
     prevPendingCountRef.current = pendingIncomingOrders.length;
@@ -459,6 +474,9 @@ export function App() {
             deliveryType: o.deliveryType,
             orderNumber: o.orderNumber,
             status: o.status || 'รับออเดอร์',
+            hasAddition: o.hasAddition,
+            lastAdditionAt: o.lastAdditionAt,
+            lastAdditionItems: (o.lastAdditionItems || []).filter((it) => !isOrderItemCancelled(it)),
             items: (o.items || []).filter((it) => !isOrderItemCancelled(it)),
           }))
         );
