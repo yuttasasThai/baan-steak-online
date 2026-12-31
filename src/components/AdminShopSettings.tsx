@@ -259,13 +259,6 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
     setBankAccountNumber(settings.bankAccountNumber || '');
     setBankAccountName(settings.bankAccountName || '');
     setPaymentGatewayMode(settings.paymentGatewayMode || 'auto');
-    setIsOpen(settings.isOpen !== false);
-    setRegularClosedMessage(settings.regularClosedMessage || 'ร้านปิดทุกวันอังคารและวันเสาร์');
-    setHolidayClosedEnabled(Boolean(settings.holidayClosedEnabled));
-    setHolidayClosedTitle(settings.holidayClosedTitle || 'ประกาศหยุดร้านช่วงเทศกาล');
-    setHolidayClosedStartDate(settings.holidayClosedStartDate || '');
-    setHolidayClosedEndDate(settings.holidayClosedEndDate || '');
-    setHolidayReopenDate(settings.holidayReopenDate || '');
   }, [
     settings.shopLatitude,
     settings.shopLongitude,
@@ -275,7 +268,20 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
     settings.bankAccountNumber,
     settings.bankAccountName,
     settings.paymentGatewayMode,
-    settings.isOpen,
+  ]);
+
+  useEffect(() => {
+    setIsOpen(settings.isOpen !== false);
+  }, [settings.isOpen]);
+
+  useEffect(() => {
+    setRegularClosedMessage(settings.regularClosedMessage || 'ร้านปิดทุกวันอังคารและวันเสาร์');
+    setHolidayClosedEnabled(Boolean(settings.holidayClosedEnabled));
+    setHolidayClosedTitle(settings.holidayClosedTitle || 'ประกาศหยุดร้านช่วงเทศกาล');
+    setHolidayClosedStartDate(settings.holidayClosedStartDate || '');
+    setHolidayClosedEndDate(settings.holidayClosedEndDate || '');
+    setHolidayReopenDate(settings.holidayReopenDate || '');
+  }, [
     settings.regularClosedMessage,
     settings.holidayClosedEnabled,
     settings.holidayClosedTitle,
@@ -285,16 +291,98 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
   ]);
 
   const [isSaving, setIsSaving] = useState(false);
+  const [isSavingClosure, setIsSavingClosure] = useState(false);
+  const [closureSavedJustNow, setClosureSavedJustNow] = useState(false);
 
-  // Quick toggle store status directly
+  const buildSanitizedClosurePayload = () => ({
+    regularClosedMessage:
+      (regularClosedMessage.trim() || 'ร้านปิดทุกวันอังคารและวันเสาร์').slice(0, 200),
+    holidayClosedEnabled,
+    holidayClosedTitle:
+      (holidayClosedTitle.trim() || 'ประกาศหยุดร้านช่วงเทศกาล').slice(0, 160),
+    holidayClosedStartDate: holidayClosedStartDate.trim().slice(0, 20),
+    holidayClosedEndDate: holidayClosedEndDate.trim().slice(0, 20),
+    holidayReopenDate: holidayReopenDate.trim().slice(0, 20),
+  });
+
+  const savedRegularMsg = settings.regularClosedMessage || 'ร้านปิดทุกวันอังคารและวันเสาร์';
+  const savedHolidayEnabled = Boolean(settings.holidayClosedEnabled);
+  const savedHolidayTitle = settings.holidayClosedTitle || 'ประกาศหยุดร้านช่วงเทศกาล';
+  const savedStartDate = settings.holidayClosedStartDate || '';
+  const savedEndDate = settings.holidayClosedEndDate || '';
+  const savedReopenDate = settings.holidayReopenDate || '';
+
+  const isClosureDirty =
+    regularClosedMessage !== savedRegularMsg ||
+    holidayClosedEnabled !== savedHolidayEnabled ||
+    holidayClosedTitle !== savedHolidayTitle ||
+    holidayClosedStartDate !== savedStartDate ||
+    holidayClosedEndDate !== savedEndDate ||
+    holidayReopenDate !== savedReopenDate;
+
+  // Save closure message & holiday dates directly to Firestore
+  const handleSaveClosureSettings = async (overrideIsOpen?: boolean) => {
+    setIsSavingClosure(true);
+    try {
+      const payload = buildSanitizedClosurePayload();
+      if (
+        payload.holidayClosedEnabled &&
+        payload.holidayClosedStartDate &&
+        payload.holidayClosedEndDate &&
+        payload.holidayClosedEndDate < payload.holidayClosedStartDate
+      ) {
+        onNotify('วันที่สิ้นสุดการหยุดต้องไม่ก่อนวันที่เริ่มหยุด', 'error');
+        setIsSavingClosure(false);
+        return;
+      }
+
+      const finalIsOpen = typeof overrideIsOpen === 'boolean' ? overrideIsOpen : isOpen;
+      await updateShopSettings({
+        ...payload,
+        ...(typeof overrideIsOpen === 'boolean' ? { isOpen: overrideIsOpen } : {}),
+      });
+      if (typeof overrideIsOpen === 'boolean') {
+        setIsOpen(overrideIsOpen);
+      }
+      setClosureSavedJustNow(true);
+      setTimeout(() => setClosureSavedJustNow(false), 3500);
+
+      if (finalIsOpen && payload.holidayClosedEnabled) {
+        onNotify(
+          '✅ บันทึกข้อความหยุดร้านช่วงเทศกาลเรียบร้อย (จะแสดงทับภาพหน้าปกเมื่อกดปุ่ม "ร้านปิด")',
+          'success'
+        );
+      } else if (!finalIsOpen) {
+        onNotify('✅ บันทึกข้อความปิดร้านและแสดงบนหน้าเว็บเรียบร้อยแล้ว', 'success');
+      } else {
+        onNotify('✅ บันทึกข้อความวันหยุดประจำเรียบร้อยแล้ว', 'success');
+      }
+    } catch (err) {
+      console.error('Save closure settings error:', err);
+      const errMsg = err instanceof Error ? err.message : '';
+      onNotify(
+        errMsg.includes('Quota')
+          ? 'โควตาฐานข้อมูลเต็มชั่วคราว กรุณาลองใหม่พรุ่งนี้'
+          : 'เกิดข้อผิดพลาดในการบันทึกข้อความปิดร้าน กรุณาลองใหม่อีกครั้ง',
+        'error'
+      );
+    } finally {
+      setIsSavingClosure(false);
+    }
+  };
+
+  // Quick toggle store status directly (also persists current closure draft so edits are never lost)
   const handleQuickToggleStore = async (newStatus: boolean) => {
     try {
       setIsOpen(newStatus);
-      await updateShopSettings({ isOpen: newStatus });
+      await updateShopSettings({
+        isOpen: newStatus,
+        ...buildSanitizedClosurePayload(),
+      });
       if (newStatus) {
         onNotify('🟢 เปิดร้านเรียบร้อย (ลูกค้าสามารถสั่งอาหารได้แล้ว)', 'success');
       } else {
-        onNotify('🔴 ปิดร้านเรียบร้อย (ระบบงดรับออเดอร์ใหม่)', 'info');
+        onNotify('🔴 ปิดร้านเรียบร้อย (แสดงข้อความแจ้งปิดร้านทับภาพหน้าปกแล้ว)', 'info');
       }
     } catch (err) {
       onNotify('ไม่สามารถเปลี่ยนสถานะร้านได้', 'error');
@@ -375,12 +463,7 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
         bankAccountNumber: bankAccountNumber.trim(),
         bankAccountName: bankAccountName.trim(),
         paymentGatewayMode,
-        regularClosedMessage: regularClosedMessage.trim() || 'ร้านปิดทุกวันอังคารและวันเสาร์',
-        holidayClosedEnabled,
-        holidayClosedTitle: holidayClosedTitle.trim() || 'ประกาศหยุดร้านช่วงเทศกาล',
-        holidayClosedStartDate: holidayClosedStartDate.trim(),
-        holidayClosedEndDate: holidayClosedEndDate.trim(),
-        holidayReopenDate: holidayReopenDate.trim(),
+        ...buildSanitizedClosurePayload(),
       });
 
       onNotify('บันทึกการตั้งค่าร้าน, LINE Official Account และระบบแจ้งเตือนเรียบร้อยแล้ว', 'success');
@@ -887,6 +970,69 @@ export const AdminShopSettings: React.FC<AdminShopSettingsProps> = ({
                 </div>
               );
             })()}
+
+            {/* Dedicated Save / OK actions right inside the closure settings card */}
+            <div className="space-y-2 pt-1">
+              {isOpen && holidayClosedEnabled && (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-[11px] sm:text-xs font-bold text-amber-900 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    ตอนนี้ร้านยังอยู่ในสถานะ <strong>"ร้านเปิด"</strong> — กดปุ่ม{' '}
+                    <strong>"บันทึกและปิดร้าน"</strong> หรือปุ่ม{' '}
+                    <strong>"ร้านปิด"</strong> ด้านบน เพื่อให้ข้อความหยุดร้านแสดงทับภาพหน้าปกทันที
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <button
+                  type="button"
+                  disabled={isSavingClosure}
+                  onClick={() => handleSaveClosureSettings()}
+                  className="flex-1 py-2.5 px-4 rounded-xl bg-red-600 hover:bg-red-700 active:scale-98 disabled:bg-stone-300 text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm transition cursor-pointer"
+                >
+                  {isSavingClosure ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>กำลังบันทึก...</span>
+                    </>
+                  ) : closureSavedJustNow && !isClosureDirty ? (
+                    <>
+                      <Check className="w-4 h-4" />
+                      <span>บันทึกเรียบร้อยแล้ว</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save className="w-4 h-4" />
+                      <span>บันทึกการตั้งค่า / ตกลง</span>
+                    </>
+                  )}
+                </button>
+
+                {isOpen && (
+                  <button
+                    type="button"
+                    disabled={isSavingClosure}
+                    onClick={() => handleSaveClosureSettings(false)}
+                    className="py-2.5 px-4 rounded-xl bg-stone-900 hover:bg-black active:scale-98 disabled:bg-stone-300 text-amber-200 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer whitespace-nowrap"
+                  >
+                    <span>บันทึกและปิดร้าน</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="text-[11px] font-semibold flex items-center justify-between px-1">
+                {isClosureDirty ? (
+                  <span className="text-amber-700">
+                    ● มีการแก้ไขที่ยังไม่บันทึก กรุณากด "บันทึกการตั้งค่า / ตกลง"
+                  </span>
+                ) : (
+                  <span className="text-emerald-700">
+                    ✓ ซิงก์กับหน้าเว็บแล้ว ({isOpen ? 'กำลังเปิดร้าน' : 'กำลังแสดงข้อความปิดร้าน'})
+                  </span>
+                )}
+              </div>
+            </div>
           </div>
         </div>
 

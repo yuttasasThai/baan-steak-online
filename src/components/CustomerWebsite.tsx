@@ -987,16 +987,16 @@ export const CustomerWebsite: React.FC<CustomerWebsiteProps> = ({
                 <span>⛔</span>
                 <span>{closedNotice.isHolidayMode ? 'ประกาศหยุดร้าน' : 'แจ้งปิดร้านวันนี้'}</span>
               </div>
-              <h2 className="text-2xl sm:text-4xl font-black leading-tight tracking-tight drop-shadow-md text-white">
+              <h2 className="text-2xl sm:text-4xl font-black leading-tight tracking-tight drop-shadow-md text-white break-words">
                 {closedNotice.heading}
               </h2>
               {closedNotice.subline && (
-                <p className="mt-2 text-base sm:text-xl font-extrabold leading-snug text-amber-200 drop-shadow-sm">
+                <p className="mt-2 text-base sm:text-xl font-extrabold leading-snug text-amber-200 drop-shadow-sm break-words">
                   {closedNotice.subline}
                 </p>
               )}
               {closedNotice.reopenLine && (
-                <p className="mt-1.5 text-base sm:text-xl font-black leading-snug text-emerald-300 drop-shadow-sm">
+                <p className="mt-1.5 text-base sm:text-xl font-black leading-snug text-emerald-300 drop-shadow-sm break-words">
                   {closedNotice.reopenLine}
                 </p>
               )}
