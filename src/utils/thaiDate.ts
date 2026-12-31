@@ -52,7 +52,7 @@ export function buildShopClosedNotice(settings?: {
   const reopenTh = formatThaiClosureDate(settings?.holidayReopenDate);
   const hasAnyHolidayDate = Boolean(startTh || endTh || reopenTh);
 
-  if (holidayEnabled && hasAnyHolidayDate) {
+  if (holidayEnabled) {
     const heading = (settings?.holidayClosedTitle || '').trim() || 'ประกาศหยุดร้านช่วงเทศกาล';
     const subline =
       startTh && endTh
@@ -61,7 +61,9 @@ export function buildShopClosedNotice(settings?: {
         ? `ร้านหยุด วันที่ ${startTh}`
         : endTh
         ? `ร้านหยุด ถึง วันที่ ${endTh}`
-        : '';
+        : hasAnyHolidayDate
+        ? ''
+        : regularMsg;
     const reopenLine = reopenTh ? `จะเปิดวันที่ ${reopenTh}` : '';
     const compactSummary = [subline, reopenLine].filter(Boolean).join(' • ') || heading;
     return {
